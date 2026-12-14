@@ -37,7 +37,7 @@ The cost is refinement granularity, plus ghost-cell overhead, which grows as blo
 
 **Completely untouched core code is not achievable** for in-loop transient AMR. The time loop, the block registries and the output writer must know that blocks come and go. Eilmer already has a pattern for this, though: **FSI**. FSI lives in `src/eilmer/fsi` (Lua prep modules plus D) and is wired into the core through `version(FSI)` blocks in `globaldata.d`, `globalconfig.d`, `simcore.d`, `timemarching.d` and `simcore_gasdynamic_step.d`. AMR can follow it.
 
-- **Package:** `src/lmr/amr/` (D) and `src/lmr/lua-modules/amr.lua` (prep). Build with `make WITH_AMR=1` (`-version=amr`). Without it, the core compiles exactly as today.
+- **Package:** `src/lmr/amr/` (D) and `src/lmr/lua-modules/amr.lua` (prep). Build with `make WITH_AMR=1` (`-version=amr`; `AMR_DIR=...` for a package outside the tree). Without it, the core compiles exactly as today.
 - **Hooks in the core:** about eight call sites of a few lines each, all `version(amr) { if (amr.enabled) ... }`:
 
 | # | Where (`src/lmr`) | What |
@@ -50,8 +50,10 @@ The cost is refinement granularity, plus ghost-cell overhead, which grows as blo
 | H6 | `main.d` command table | `commands["amr-..."]`: post-processing aware of changing blocks (`snapshot2vtk` reads a fixed `nFluidBlocks`). |
 | H7 | `newtonkrylovsolver.d` (optional) | Regrid between NK phases for steady runs. |
 | H8 | `simcore_gasdynamic_step.d` (only for subcycling) | Let the AMR driver step the levels itself. |
+| H9 | `bc/ghost_cell_effect/ghost_cell.d`, `bc/boundary_flux_effect.d` (built in Stage B) | In the `default:` branch of `make_GCE_from_json` and `make_BFE_from_json`: ask the package for an AMR effect before reporting an unknown type. |
+| — | `makefile` (built in Stage B) | `WITH_AMR=1` adds `-version=amr` and the sources listed in `$(AMR_DIR)/amr_files.mk`. |
 
-- **No hook needed** for the coarse-fine ghost cells and fluxes. `BoundaryCondition` holds plain lists (`preReconAction`, `postConvFluxAction`, `postDiffFluxAction`), so the package can build its own `GhostCellEffect` and `BoundaryFluxEffect` objects in D and append them. The JSON factory (`make_GCE_from_json`) is not involved.
+- **Coarse-fine ghost cells and fluxes need H9.** The first plan was to append the package's own `GhostCellEffect` and `BoundaryFluxEffect` objects to the plain action lists of `BoundaryCondition`, with no hook. But the boundary conditions of a block are built from the runtime config as the block is constructed, and the effects a join needs are best named in that config (`lmr-amr` writes them, and later the regrid will). So the factories must know them. H9 is two five-line `version(amr)` blocks.
 - **Lua UDF supervisor hooks** (`atTimestepStart`, `atTimestepEnd`) exist, but run in Lua. They cannot create blocks and would be far too slow.
 
 ### Zero-change first stage (steady problems)
@@ -231,3 +233,39 @@ Validation reuses this repo's cases:
   
   These all need the Stage B hooks.
 - **Unstructured base blocks are rejected,** not carried through unrefined.
+
+## 10. Stage B status
+
+### Step 1: conservative coarse-fine joins (done, 2026-12-15)
+
+**Built** (`coarsefine.d`, compiled into lmr with `WITH_AMR=1`):
+- **`amr_prolong`** (fine side): each fine ghost cell lies inside one coarse cell. It gets that cell's ρ, velocity and p plus a limited linear correction in the coarse block's index space, a quarter cell along each direction. The slopes use the core's van Albada form and `epsilon_van_albada`. In the normal direction, the neighbour across the face is the volume average of the fine cells there. At the coarse block's edges the tangential slope is zero. If ρ or p comes out non-positive, the coarse state is injected.
+- **`amr_restrict`** (coarse side): each coarse ghost cell gets the conservative average of the 2^d fine cells it covers (ρ over true volumes; velocity, mass fractions, mode energies and turbulence over mass; e from the total energy). Its two ghost layers cover fine depths 0–1 and 2–3, so leaves need at least 4 cells per direction.
+- **`amr_reflux`** (coarse side, in `post_conv_flux_action` and `post_diff_flux_action`): the coarse face flux becomes the area-weighted sum of the fine face fluxes, with the sign of each fine face's normal. The core applies these actions only after every block's fluxes are done, for both the convective and the viscous fluxes.
+- **Matching:** coarse faces are matched to fine faces by nearest midpoint on first use, because geometry is not yet computed when boundary conditions are built. Each effect reads only the other blocks' interior cells and faces, so the result does not depend on the order in which blocks apply boundary conditions.
+- **Boundary type:** the join keeps the type `exchange_using_mapped_cells`. The core then treats it as an exchange: reconstruction goes across it, the mass balance leaves it out, and the NK preconditioner freezes it (the effects' per-face Jacobian calls do nothing).
+- **`lmr-amr adapt --joins=conservative`** (the default) writes these effects; `--joins=mapped` keeps Stage A's copy for lmr builds without AMR.
+- **Core:** hook H9 and the `WITH_AMR` makefile switch (`patches/0002`, `patches/0003`).
+
+**Sphere acceptance test** (Mach 6 argon; `examples/sphere`):
+
+| Mesh | Joins | Stagnation p | Standoff | Mass balance at convergence |
+|---|---|---|---|---|
+| Uniform N=32 | — | −0.02% | 0.2171 R | 6e-14 |
+| AMR 8 + 2 levels, Stage A | mapped | −0.40% | 0.2185 R | 1.1e-5 |
+| AMR 8 + 2 levels, Stage B | conservative | **−0.00%** | **0.2172 R** | 1.9e-13 |
+| AMR shock-only, cycle 1 (15 joins), Stage A | mapped | −1.08% | 0.2193 R | — |
+| AMR shock-only, cycle 1, Stage B | conservative | **−0.02%** | **0.2177 R** | — |
+| AMR shock-only, cycle 2, Stage A | mapped | −1.00% | 0.2217 R | 1.3e-4 |
+| AMR shock-only, cycle 2, Stage B | conservative | **−0.05%** | **0.2178 R** | 1.4e-13 |
+
+Mass balance is lmr's net mass flux through the physical boundaries. The conservative joins bring it down to round-off, as on a uniform mesh, and the AMR runs now match uniform N=32. They also converge faster: the default AMR run's last cycle took 55 NK steps against 100.
+
+**Wedge regression** (Mach 3, 15°; base 32 + 2 levels, 8×8 leaves, 81 coarse-fine joins): the same result as Stage A to every printed digit (β −0.044°, plateaus within 0.04%), at the same cost (79 + 53 + 75 NK steps against 79 + 54 + 74). The mass balance falls from 1.3e-2 to 4.8e-11, against 1e-11 to 1e-9 on the uniform meshes. In supersonic flow the leak did not reach the probed plateau; in the sphere's subsonic layer it did.
+
+Step counts are not comparable across lmr builds. The base sphere mesh, which has no joins, takes 130 NK steps with the Stage B build and took 104 with the Stage A one, to the same solution; each build repeats its own count exactly.
+
+**Open in step 1:**
+- Shared memory only, as before: the effects reach other blocks through `globalBlocks`. MPI needs an exchange of the fine and coarse data (Stage C).
+- Free-stream preservation across curved joins is untested. It is not expected to be exact, because the fine faces' normals differ slightly from the coarse face's; conservation does not depend on it.
+- Tangential slopes at the coarse block's edges are zero. Using the neighbour block's cells there would make them second order.

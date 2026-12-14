@@ -7,11 +7,13 @@
  * See EILMER_PATCH_AMR.md §3 "Zero-change first stage". The output is an
  * ordinary lmr simulation directory whose snapshot 0000 holds the transferred
  * solution, so `lmr run` restarts from it unchanged. Joins between leaves of
- * equal level use full-face copies; coarse-fine joins use
- * exchange_using_mapped_cells with the cell mapping found by search
+ * equal level use full-face copies. Coarse-fine joins use, by default, the
+ * conservative effects of coarsefine.d (prolongation, restriction and
+ * refluxing; lmr must be built WITH_AMR=1). With --joins=mapped they use
+ * Stage A's exchange_using_mapped_cells with the cell mapping found by search
  * (cell_mapping_from_file=false), because mapping from a file is not
- * implemented for structured blocks (mapped_cell_copy.d). The search only sees
- * blocks local to a process, so every block is placed on MPI task 0.
+ * implemented for structured blocks (mapped_cell_copy.d). Both reach other
+ * blocks within one process only, so every block is placed on MPI task 0.
  */
 
 module lmr.amr.lmramr;
@@ -63,6 +65,8 @@ Options for adapt (each overrides config.amr from amr.lua, then the forest's sav
   --max-blocks=N       refuse to write more than N blocks
   --grid-order=1|3     index-space interpolation of child grids (default 3, cubic)
   --transfer=linear|inject   reconstruction on refinement (default linear)
+  --joins=conservative|mapped  coarse-fine joins: prolongation, restriction and refluxing
+                       (default; needs lmr built WITH_AMR=1), or Stage A's one-cell mapped copy
   --dry-run            report what would change; write nothing
   --force              replace --out if it exists
 `;
@@ -78,6 +82,7 @@ struct AmrParams {
     long maxBlocks = 100_000;
     int gridOrder = 3;
     string transfer = "linear";
+    string joins = "conservative";
 
     void updateFromJSON(JSONValue j)
     {
@@ -94,6 +99,7 @@ struct AmrParams {
         if ("max_blocks" in j) maxBlocks = j["max_blocks"].integer;
         if ("grid_order" in j) gridOrder = to!int(j["grid_order"].integer);
         if ("transfer" in j) transfer = j["transfer"].str;
+        if ("joins" in j) joins = j["joins"].str;
     }
 
     JSONValue toJSON() const
@@ -109,6 +115,7 @@ struct AmrParams {
         j["max_blocks"] = maxBlocks;
         j["grid_order"] = gridOrder;
         j["transfer"] = transfer;
+        j["joins"] = joins;
         return j;
     }
 }
@@ -281,10 +288,12 @@ AmrParams resolveParams(Simulation S, string[string] cli)
     if (auto v = "max-blocks" in cli) P.maxBlocks = to!long(*v);
     if (auto v = "grid-order" in cli) P.gridOrder = to!int(*v);
     if (auto v = "transfer" in cli) P.transfer = *v;
+    if (auto v = "joins" in cli) P.joins = *v;
     if (P.maxLevel < 0 || P.maxLevel > 20) throw new Exception("max_level must be in 0..20");
     if (!(P.fCoarsen < P.fRefine)) throw new Exception("f_coarsen must be below f_refine");
     if (P.gridOrder != 1 && P.gridOrder != 3) throw new Exception("grid_order must be 1 or 3");
     if (P.transfer != "linear" && P.transfer != "inject") throw new Exception("transfer must be linear or inject");
+    if (P.joins != "conservative" && P.joins != "mapped") throw new Exception("joins must be conservative or mapped");
     if (P.sensor != "pressure_jump" && P.sensor != "density_jump")
         throw new Exception("sensor '" ~ P.sensor ~ "' is not implemented yet (pressure_jump, density_jump)");
     return P;
@@ -338,6 +347,7 @@ int adaptCommand(string[] args)
         "max-blocks", &opt,
         "grid-order", &opt,
         "transfer", &opt,
+        "joins", &opt,
         "dry-run", &dryRun,
         "force", &force);
     if (helpInfo.helpWanted) { write(usage); return 0; }
@@ -348,6 +358,10 @@ int adaptCommand(string[] args)
     immutable int dim = S.dim;
     int[3] bs = 1;
     foreach (d; 0 .. dim) bs[d] = P.blockSize[d];
+    if (P.joins == "conservative" && bs[0 .. dim].any!(n => n < 4)) {
+        // Restriction fills two coarse ghost layers from four fine cell layers.
+        throw new Exception("Conservative coarse-fine joins need block_size >= 4 in every direction.");
+    }
 
     // 1. The forest as it stands, and the old solution on it.
     auto roots = readRoots(S);
@@ -516,11 +530,12 @@ int adaptCommand(string[] args)
         bj["njc"] = bs[1];
         bj["nkc"] = (dim == 3) ? bs[2] : 1;
         foreach (f; 0 .. 2 * dim) {
-            bj["boundary_" ~ face_name[f]] = leafFaceBC(NF, b, f, templates, nFullFace, nMapped, nPhysical, connections);
+            bj["boundary_" ~ face_name[f]] = leafFaceBC(NF, b, f, templates, P.joins == "conservative",
+                                                        nFullFace, nMapped, nPhysical, connections);
         }
         blockJsons ~= bj;
     }
-    writefln("  joins: %d full-face, %d mapped-cell (coarse-fine), %d physical", nFullFace, nMapped, nPhysical);
+    writefln("  joins: %d full-face, %d coarse-fine (%s), %d physical", nFullFace, nMapped, P.joins, nPhysical);
     writefln("  transfer: %d linear, %d injected, %d averaged, %d fell back to injection",
              tstats.linear, tstats.injected, tstats.averaged, tstats.fallbacks);
     writefln("  mass: %.12e -> %.12e (relative change %.2e)", oldMass, newMass, (newMass - oldMass) / oldMass);
@@ -632,7 +647,7 @@ BCTemplates findFullFaceTemplate(Root[] roots, int dim)
     return t;
 }
 
-JSONValue leafFaceBC(const Forest F, size_t b, int f, const BCTemplates t,
+JSONValue leafFaceBC(const Forest F, size_t b, int f, const BCTemplates t, bool conservative,
                      ref size_t nFullFace, ref size_t nMapped, ref size_t nPhysical, ref JSONValue[] connections)
 {
     const L = F.leaves[b];
@@ -699,7 +714,30 @@ JSONValue leafFaceBC(const Forest F, size_t b, int f, const BCTemplates t,
     bool finer = (nb.length == nFine) && nb.all!(n => F.leaves[n].level == L.level + 1);
     if (coarser || finer) {
         ++nMapped;
-        return deepCopy(t.mapped);
+        auto bc = deepCopy(t.mapped);
+        if (!conservative) return bc;
+        // The face of each neighbour that touches this one: the opposite face within a
+        // root, the base connection's other face across roots.
+        immutable string otherFace = acrossRoots ? rootBC["pre_recon_action"].array[0]["other_face"].str
+                                                 : face_name[f ^ 1];
+        JSONValue gce = parseJSON("{}");
+        if (coarser) {
+            gce["type"] = "amr_prolong";
+            gce["other_block"] = nb[0];
+            gce["other_face"] = otherFace;
+        } else {
+            JSONValue[] ids, faces;
+            foreach (n; nb) { ids ~= JSONValue(n); faces ~= JSONValue(otherFace); }
+            gce["type"] = "amr_restrict";
+            gce["other_blocks"] = ids;
+            gce["other_faces"] = faces;
+            JSONValue bfe = deepCopy(gce);
+            bfe["type"] = "amr_reflux";
+            bc["post_conv_flux_action"] = [bfe];
+            bc["post_diff_flux_action"] = [deepCopy(bfe)];
+        }
+        bc["pre_recon_action"] = [gce];
+        return bc;
     }
     throw new Exception(format("Leaf %d (level %d) face %s has an unbalanced neighbour set: %s",
                                b, L.level, face_name[f], nb.map!(n => F.leaves[n].level).array));

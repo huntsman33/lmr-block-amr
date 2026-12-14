@@ -8,13 +8,18 @@ leaves tile the domain, so every leaf is an ordinary `SFluidBlock`.
 
 The package is meant to stay as self-contained as possible, touching the lmr
 core only through a few essential hooks. The design is in
-[EILMER_PATCH_AMR.md](EILMER_PATCH_AMR.md); §9 gives the current status.
+[EILMER_PATCH_AMR.md](EILMER_PATCH_AMR.md); §9 gives the Stage A status and §10 the Stage B status.
 [EILMER_AMR_PLAN.md](EILMER_AMR_PLAN.md) holds the requirements, taken from an
 OpenFOAM AMR study, and an earlier cell-based design.
 
-## Status: Stage A (offline steady adaptation)
+## Status: Stage A done; Stage B under way
 
-`lmr-amr adapt` runs between steady Newton–Krylov solves:
+Stage B step 1, **conservative coarse-fine joins**, is done. Prolongation into
+fine ghost cells, restriction into coarse ghost cells, and refluxing of the
+coarse face fluxes run inside `lmr`, which must be built with `WITH_AMR=1`
+(see Requirements). Next: in-loop regridding (hooks H2–H5).
+
+Stage A, offline steady adaptation: `lmr-amr adapt` runs between steady Newton–Krylov solves:
 1. converge on the base mesh;
 2. `lmr-amr adapt` refines and coarsens whole blocks and writes a new simulation directory;
 3. `lmr run` restarts from the transferred solution;
@@ -27,7 +32,7 @@ What it does:
 - **Solution transfer:** limited linear reconstruction on refinement; conservative averaging on coarsening.
 - **Joins:**
   - same level: full-face copies;
-  - coarse-fine: `exchange_using_mapped_cells`, with the cell mapping found by search.
+  - coarse-fine: conservative (`amr_prolong`, `amr_restrict`, `amr_reflux`; `coarsefine.d`), or with `--joins=mapped`, Stage A's one-cell copy (`exchange_using_mapped_cells` with the mapping found by search).
 
 Validation: [examples/](examples/), with theory comparisons and cost tables.
 
@@ -35,12 +40,13 @@ Validation: [examples/](examples/), with theory comparisons and cost tables.
 |---|---|
 | Mach 3, 15° wedge | Base 32 + 2 levels with 8×8 blocks reproduces the uniform 128 mesh against oblique-shock theory, using 2.7× fewer cells and 7.2× fewer cell-steps |
 | Mach 1.5, 20° cone | Passes Taylor–Maccoll at every resolution; fine meshes do not converge below ~2e-3, with or without AMR (open) |
+| Mach 6 sphere (argon) | Base 8 + 2 levels matches uniform 32 at the stagnation point (−0.00% against −0.02%) with conservative joins; Stage A's mapped joins gave −0.40% |
 
 Limitations:
-- Shared-memory runs only: the mapped-cell search sees only blocks in the same process.
+- Shared-memory runs only: the coarse-fine joins reach other blocks directly, in the same process.
 - Structured base blocks only.
 - Curved-boundary snapping is 2D only.
-- Coarse-fine joins are first order and not conservative.
+- Adaptation is offline, between steady runs.
 
 These are the subjects of Stages B–E.
 
@@ -49,14 +55,20 @@ These are the subjects of Stages B–E.
 - A gdtk checkout and an installed `lmr` (`$DGD` set).
 - LDC (the D compiler that gdtk uses).
 - Python 3, for the validation scripts. The cone needs numpy and `gdtk.ideal_gas_flow`.
-- **The core patch in [patches/](patches/)** applied to gdtk, for second-order runs with coarse-fine joins:
+- **The core patches in [patches/](patches/)** applied to gdtk, and `lmr` built with the AMR runtime:
 
   ```
-  cd ~/gdtk && git apply /path/to/lmr-block-amr/patches/0001-mapped-cell-gradient-guard.diff
-  cd src/lmr && make FLAVOUR=fast install
+  cd ~/gdtk && for p in /path/to/lmr-block-amr/patches/*.diff; do git apply "$p"; done
+  cd src/lmr && make FLAVOUR=fast WITH_AMR=1 AMR_DIR=/path/to/lmr-block-amr install
   ```
 
-  Without it, `exchange_convective_gradient_phase2` copies least-squares gradients that structured blocks never allocate, and the run segfaults. It is the first of the hooks intended for upstream gdtk.
+  | Patch | What |
+  |---|---|
+  | `0001-mapped-cell-gradient-guard` | `exchange_convective_gradient_phase2` skips least-squares gradients that structured blocks never allocate; without it, second-order runs with `--joins=mapped` segfault |
+  | `0002-amr-build-switch` | `make WITH_AMR=1` adds `-version=amr` and the sources in `$(AMR_DIR)/amr_files.mk` (`AMR_DIR` defaults to `src/lmr/amr`) |
+  | `0003-amr-bc-factory-hooks` | the boundary-condition factories build the AMR effects named in the config (hook H9) |
+
+  An `lmr` without `WITH_AMR=1` rejects the conservative joins as an unknown effect type; use `lmr-amr adapt --joins=mapped` with it.
 
 ## Build and install
 
@@ -90,8 +102,9 @@ For steady runs on fine structured meshes, set `config.epsilon_van_albada = 1.0e
 | Path | Contents |
 |---|---|
 | `lmramr.d`, `forest.d`, `gridinterp.d`, `transfer.d`, `simfiles.d` | `lmr-amr` (D) |
+| `coarsefine.d`, `amr_files.mk` | the AMR runtime compiled into `lmr` (`WITH_AMR=1`): conservative coarse-fine joins |
 | `lua/amr.lua` | prep-time module (`config.amr`, curved-boundary data) |
-| `examples/` | wedge and cone validation studies |
+| `examples/` | wedge, cone and sphere validation studies |
 | `amr_test.d` | unit tests (`make test`) |
 | `tests/` | the curved-boundary snapping test |
 | `patches/` | changes needed in the gdtk core |
