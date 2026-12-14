@@ -1,0 +1,28 @@
+diff --git a/src/lmr/makefile b/src/lmr/makefile
+index 8707a0f0..bcc61b80 100644
+--- a/src/lmr/makefile
++++ b/src/lmr/makefile
+@@ -294,6 +294,15 @@ ifeq ($(TURBULENCE),1)
+     DFLAGS += $(DVERSION)turbulence
+ endif
+ 
++# Block-structured AMR (src/lmr/amr): make WITH_AMR=1 [AMR_DIR=/path/to/amr]
++WITH_AMR ?= 0
++AMR_DIR ?= amr
++LMR_AMR_FILES :=
++ifeq ($(WITH_AMR),1)
++    DFLAGS += $(DVERSION)amr
++    include $(AMR_DIR)/amr_files.mk
++endif
++
+ default: $(PROGRAMS) $(SUB_PROGRAMS)
+ 
+ # The pipe symbol (|) separates normal prerequisites from order-only ones.
+@@ -372,6 +381,7 @@ buildinfo.json:
+ 	@printf '%b' '$(subst ${nl},\n,${buildinfo})' > $@
+ 
+ LMR_SRC_DEPS := \
++	$(LMR_AMR_FILES) \
+ 	$(DYAML_FILES) \
+ 	$(EQC_SRC_FILES) \
+ 	$(GASDYN_FILES) \

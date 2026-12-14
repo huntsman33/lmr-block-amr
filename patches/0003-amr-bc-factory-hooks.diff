@@ -1,0 +1,34 @@
+diff --git a/src/lmr/bc/boundary_flux_effect.d b/src/lmr/bc/boundary_flux_effect.d
+index 79c8ab68..60008709 100644
+--- a/src/lmr/bc/boundary_flux_effect.d
++++ b/src/lmr/bc/boundary_flux_effect.d
+@@ -82,6 +82,12 @@ BoundaryFluxEffect make_BFE_from_json(JSONValue jsonData, int blk_id, int bounda
+         newBFE = new BFE_ThermionicElectronFlux(blk_id, boundary, Ar, phi, GlobalConfig.gmodel_master);
+         break;
+     default:
++        version(amr) {
++            // Block-AMR refluxing at coarse-fine joins (src/lmr/amr/coarsefine.d).
++            import lmr.amr.coarsefine : make_amr_BFE_from_json;
++            newBFE = make_amr_BFE_from_json(jsonData, blk_id, boundary);
++            if (newBFE !is null) break;
++        }
+         string errMsg = format("ERROR: The BoundaryFluxEffect type: '%s' is unknown.", bfeType);
+         throw new Error(errMsg);
+     }
+diff --git a/src/lmr/bc/ghost_cell_effect/ghost_cell.d b/src/lmr/bc/ghost_cell_effect/ghost_cell.d
+index 1644e63b..57792e4a 100644
+--- a/src/lmr/bc/ghost_cell_effect/ghost_cell.d
++++ b/src/lmr/bc/ghost_cell_effect/ghost_cell.d
+@@ -194,6 +194,12 @@ GhostCellEffect make_GCE_from_json(JSONValue jsonData, int blk_id, int boundary)
+         newGCE = new UserDefinedGhostCell(blk_id, boundary, fname);
+         break;
+     default:
++        version(amr) {
++            // Block-AMR coarse-fine joins (src/lmr/amr/coarsefine.d).
++            import lmr.amr.coarsefine : make_amr_GCE_from_json;
++            newGCE = make_amr_GCE_from_json(jsonData, blk_id, boundary);
++            if (newGCE !is null) break;
++        }
+         string errMsg = format("ERROR: The GhostCellEffect type: '%s' is unknown.", gceType);
+         throw new Exception(errMsg);
+     }

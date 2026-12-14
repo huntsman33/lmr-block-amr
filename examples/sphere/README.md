@@ -1,4 +1,4 @@
-# Sphere, Mach 6 argon: block-AMR validation (Stage A)
+# Sphere, Mach 6 argon: block-AMR validation (Stages A and B)
 
 Axisymmetric Mach 6 flow of ideal argon (p = 10 kPa, T = 300 K) over a sphere of
 radius 10 mm, from a CFD course tutorial: a clean, detached bow shock. One
@@ -26,7 +26,29 @@ The domain must start **partly filled** with free stream. `SPHERE_INIT` (default
 - The fine N = 32 cold start also needs NK's physicality check and line search
   (now on in `job.lua`).
 
-## Results (2026-12-15)
+## Stage B: conservative coarse-fine joins (2026-12-15)
+
+`lmr-amr adapt` now writes conservative coarse-fine joins by default
+(prolongation, restriction and refluxing; `lmr` built with `WITH_AMR=1`).
+Same meshes, same settings:
+
+| Mesh | Cells | NK steps | Cell-steps | Wall | Stagnation p | Standoff | Mass balance |
+|---|---|---|---|---|---|---|---|
+| Uniform N=32 (Stage A) | 12,288 | 625 | 7.68M | 200 s | −0.02% | 0.2171 R | 6e-14 |
+| AMR 8 + 2 levels | 9,984 | 130 + 28 + 55 | 0.73M | 62 s | **−0.00%** | **0.2172 R** | 1.9e-13 |
+| AMR 8 + 2 levels, shock only | 4,608 | 130 + 27 + 46 | 0.37M | 25 s | **−0.05%** | **0.2178 R** | 1.4e-13 |
+
+Both AMR runs now match uniform N=32, the acceptance test for Stage B step 1.
+The shock-only run's cycle 1 (15 coarse-fine joins) gives −0.02% and 0.2177 R,
+against −1.08% and 0.2193 R with Stage A's joins. The mass balance (lmr's net
+mass flux through the physical boundaries) is at round-off, as on a uniform
+mesh; with Stage A's joins it was 1e-5 to 1e-4.
+
+The base mesh takes 130 NK steps with this lmr build against 104 with Stage A's,
+to the same solution: step counts are not comparable across builds.
+Stage B runs are in `study/stage-b/sphere`.
+
+## Stage A results (2026-12-15)
 
 | Mesh | Cells | NK steps | Cell-steps | Wall | Stagnation p | Standoff |
 |---|---|---|---|---|---|---|

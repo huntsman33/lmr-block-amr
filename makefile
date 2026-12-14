@@ -7,7 +7,8 @@
 #   make test                           unit tests of the forest and grid interpolation
 #
 # Inside a gdtk tree (this directory as src/lmr/amr) the default ../.. works.
-# Stage B will fold this into the lmr makefile behind WITH_AMR=1.
+# The runtime part (coarsefine.d, listed in amr_files.mk) is not built here:
+# it is compiled into lmr by the lmr makefile with WITH_AMR=1 (patches/0002).
 
 DMD ?= ldc2
 FLAVOUR ?= fast

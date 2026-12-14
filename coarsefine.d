@@ -1,0 +1,618 @@
+/**
+ * coarsefine.d: conservative coarse-fine joins between leaf blocks
+ * (EILMER_PATCH_AMR.md §4.3). Compiled into lmr with -version=amr.
+ *
+ * A coarse-fine join is the face of a coarse leaf that is covered by the faces
+ * of 2^(d-1) leaves one level finer. Three effects replace Stage A's
+ * one-cell mapped copy there:
+ *
+ *   amr_prolong   (ghost-cell effect, fine side): each fine ghost cell lies
+ *                 inside one coarse cell. It gets that cell's state plus a
+ *                 limited linear correction, in the coarse block's index
+ *                 space, so the 2^d ghost cells inside a coarse cell average
+ *                 back to it.
+ *   amr_restrict  (ghost-cell effect, coarse side): each coarse ghost cell
+ *                 gets the conservative average of the 2^d fine cells it
+ *                 covers (mass, momentum and total energy over true volumes).
+ *   amr_reflux    (boundary-flux effect, coarse side): the coarse face flux is
+ *                 replaced by the area-weighted sum of the fine face fluxes,
+ *                 so whatever leaves a fine cell enters the coarse cell.
+ *
+ * The coarse face is matched to its fine faces by midpoint distance, on first
+ * use (geometry is not yet computed when boundary conditions are built). Each
+ * effect reads only interior cells and faces of other blocks, never their
+ * ghost cells, so the result does not depend on the order in which blocks
+ * apply their boundary conditions. Shared memory only: the other blocks must
+ * be local.
+ *
+ * The boundary condition itself keeps the type "exchange_using_mapped_cells",
+ * so the core treats it as an exchange: the faces are reconstructed across,
+ * left out of the mass balance and frozen in the NK preconditioner.
+ */
+
+module lmr.amr.coarsefine;
+
+import std.algorithm;
+import std.conv;
+import std.format;
+import std.json;
+import std.math;
+import std.stdio;
+
+import gas;
+import geom;
+import nm.number;
+import ntypes.complex;
+import util.json_helper;
+
+import lmr.bc;
+import lmr.flowstate;
+import lmr.fluidblock;
+import lmr.fluidfvcell;
+import lmr.fvinterface;
+import lmr.globalconfig;
+import lmr.globaldata;
+import lmr.sfluidblock;
+
+// --- Factories, called from the core factories (bc hooks) ---
+
+/// The AMR ghost-cell effect named in jsonData, or null if it is not one of ours.
+GhostCellEffect make_amr_GCE_from_json(JSONValue jsonData, int blk_id, int boundary)
+{
+    switch (jsonData["type"].str) {
+    case "amr_prolong":
+        return new GhostCellAmrProlong(blk_id, boundary, getJSONint(jsonData, "other_block", -1),
+                                       face_index(getJSONstring(jsonData, "other_face", "none")));
+    case "amr_restrict":
+        return new GhostCellAmrRestrict(blk_id, boundary, otherBlocks(jsonData), otherFaces(jsonData));
+    default:
+        return null;
+    }
+}
+
+/// The AMR boundary-flux effect named in jsonData, or null if it is not one of ours.
+BoundaryFluxEffect make_amr_BFE_from_json(JSONValue jsonData, int blk_id, int boundary)
+{
+    switch (jsonData["type"].str) {
+    case "amr_reflux":
+        return new BFE_AmrReflux(blk_id, boundary, otherBlocks(jsonData), otherFaces(jsonData));
+    default:
+        return null;
+    }
+}
+
+private int[] otherBlocks(JSONValue j)
+{
+    int[] ids;
+    foreach (v; j["other_blocks"].array) ids ~= to!int(v.integer);
+    return ids;
+}
+
+private int[] otherFaces(JSONValue j)
+{
+    int[] fs;
+    foreach (v; j["other_faces"].array) fs ~= to!int(face_index(v.str));
+    return fs;
+}
+
+// --- Geometry of a join ---
+
+/// +1 for the east, north and top faces of a structured block; -1 for the others.
+int outwardSign(int face) { return (face % 2 == 1) ? 1 : -1; }
+
+/// The structured block with this id, which must be local.
+SFluidBlock localStructuredBlock(int id, string who)
+{
+    if (id < 0 || id >= globalBlocks.length || globalBlocks[id] is null) {
+        throw new Error(format("%s: block %d is not available on this process " ~
+                               "(AMR coarse-fine joins are shared-memory only).", who, id));
+    }
+    auto sb = cast(SFluidBlock) globalBlocks[id];
+    if (sb is null) throw new Error(format("%s: block %d is not a structured fluid block.", who, id));
+    return sb;
+}
+
+/// The interior cell `depth` layers in from boundary face f (depth 0 touches f).
+FluidFVCell cellBehind(SFluidBlock blk, int boundary, FVInterface f, size_t depth)
+{
+    immutable int s = outwardSign(boundary);
+    FluidFVCell c0 = (s == 1) ? f.left_cell : f.right_cell;
+    if (depth == 0) return c0;
+    auto ijk = blk.to_ijk_indices_for_cell(c0.id);
+    immutable int d = boundary / 2;
+    immutable size_t[3] n = [blk.nic, blk.njc, blk.nkc];
+    immutable long idx = cast(long) ijk[d] - s * cast(long) depth;
+    if (idx < 0 || idx >= n[d]) {
+        throw new Error(format("AMR coarse-fine join: block %d has too few cells across face %s " ~
+                               "(needs %d).", blk.id, face_name[boundary], depth + 1));
+    }
+    ijk[d] = cast(size_t) idx;
+    return blk.get_cell(ijk[0], ijk[1], ijk[2]);
+}
+
+/// The two ghost cells of boundary face f, nearest first.
+FluidFVCell[2] ghostsOf(int boundary, FVInterface f)
+{
+    auto lst = (outwardSign(boundary) == 1) ? f.right_cells : f.left_cells;
+    if (lst.length < 2) throw new Error("AMR coarse-fine join: expected two ghost-cell layers.");
+    return [lst[0], lst[1]];
+}
+
+/// Index of the face in faces whose midpoint is nearest p.
+size_t nearestFace(FVInterface[] faces, const Vector3 p)
+{
+    size_t best = 0;
+    double dbest = double.infinity;
+    foreach (i, f; faces) {
+        immutable double dd = distance_between(f.pos, p).re;
+        if (dd < dbest) { dbest = dd; best = i; }
+    }
+    return best;
+}
+
+/// A coarse boundary face and the fine boundary faces that cover it.
+struct JoinFace {
+    FVInterface coarse;
+    FVInterface[] fine;
+    SFluidBlock[] fineBlk;
+    int[] fineBoundary;
+}
+
+/**
+ * Match every face on boundary `cface` of the coarse block with the faces of
+ * the fine blocks (boundaries fineFaces) that cover it. Each coarse face must
+ * receive exactly 2^(d-1) fine faces.
+ */
+JoinFace[] buildCoarseJoin(SFluidBlock coarse, int cface, int[] fineIds, int[] fineFaces, string who)
+{
+    auto cfaces = coarse.bc[cface].faces;
+    auto joins = new JoinFace[](cfaces.length);
+    foreach (i, f; cfaces) joins[i].coarse = f;
+    foreach (k, fid; fineIds) {
+        auto fb = localStructuredBlock(fid, who);
+        foreach (ff; fb.bc[fineFaces[k]].faces) {
+            auto i = nearestFace(cfaces, ff.pos);
+            joins[i].fine ~= ff;
+            joins[i].fineBlk ~= fb;
+            joins[i].fineBoundary ~= fineFaces[k];
+        }
+    }
+    immutable size_t nChildren = 1 << (coarse.myConfig.dimensions - 1);
+    foreach (i, ref j; joins) {
+        if (j.fine.length != nChildren) {
+            throw new Error(format("%s: block %d face %s, boundary face %d has %d fine faces, expected %d.",
+                                   who, coarse.id, face_name[cface], i, j.fine.length, nChildren));
+        }
+    }
+    return joins;
+}
+
+// --- Prolongation (fine side) ---
+
+private enum nq = 5; // rho, vel.x, vel.y, vel.z, p
+
+private void primitives(const ref FlowState fs, ref number[nq] q)
+{
+    q[0] = fs.gas.rho;
+    q[1] = fs.vel.x; q[2] = fs.vel.y; q[3] = fs.vel.z;
+    q[4] = fs.gas.p;
+}
+
+/// The limited slope (per cell) from backward and forward differences a and b.
+/// Van Albada as in onedinterp.d (Johnston), with the same epsilon scaling.
+private number limitedSlope(number a, number b, number qq, double epsVA)
+{
+    number eps = qq * epsVA;
+    number s = (a * b + fabs(a * b) + eps) / (a * a + b * b + eps);
+    return s * 0.5 * (a + b);
+}
+
+/// The coarse cell behind one coarse face, with the neighbours that give its slopes.
+private struct ProlongStencil {
+    FluidFVCell c;
+    // nbr[d][0] is the neighbour in the -d direction and nbr[d][1] in +d; null where there is
+    // none inside the coarse block. In the face-normal direction the face side is `across`.
+    FluidFVCell[2][3] nbr;
+    FluidFVCell[] across;  // fine cells beyond the coarse face (2^d, restricted for the slope)
+    int acrossSide;        // 0 or 1: which side of the normal direction is the face
+    int dn;                // normal direction
+}
+
+private struct ProlongTarget {
+    FluidFVCell ghost;
+    size_t stencil;
+    double[3] off; // offset of the ghost centre from the coarse centre, in coarse cells per direction
+}
+
+class GhostCellAmrProlong : GhostCellEffect {
+public:
+    int coarseId;
+    int coarseFace;
+
+    this(int id, int boundary, int coarseId, int coarseFace)
+    {
+        super(id, boundary, "AmrProlong");
+        this.coarseId = coarseId;
+        this.coarseFace = coarseFace;
+    }
+
+    override string toString() const
+    {
+        return format("AmrProlong(coarse_block=%d, coarse_face=%s)", coarseId, face_name[coarseFace]);
+    }
+
+    override void apply_unstructured_grid(double t, int gtl, int ftl)
+    {
+        throw new Error("AmrProlong is only for structured blocks.");
+    }
+
+    override void apply_for_interface_unstructured_grid(double t, int gtl, int ftl, FVInterface f)
+    {
+        throw new Error("AmrProlong is only for structured blocks.");
+    }
+
+    // The NK preconditioner freezes exchange boundaries; nothing to do per face.
+    override void apply_for_interface_structured_grid(double t, int gtl, int ftl, FVInterface f) {}
+
+    override void apply_structured_grid(double t, int gtl, int ftl)
+    {
+        if (!ready) build();
+        auto gm = blk.myConfig.gmodel;
+        immutable double epsVA = blk.myConfig.epsilon_van_albada;
+        immutable int dim = blk.myConfig.dimensions;
+        // Slopes per stencil.
+        foreach (si, ref st; stencils) {
+            number[nq] qc, qm, qp;
+            primitives(*(st.c.fs), qc);
+            number qq0 = fmax(1e-12, fabs(qc[0]));
+            number qqv = fmax(1e-12, abs(st.c.fs.vel) + st.c.fs.gas.a);
+            number qq4 = fmax(1e-12, fabs(qc[4]));
+            foreach (d; 0 .. dim) {
+                bool haveM, haveP;
+                if (d == st.dn) {
+                    number[nq] qa;
+                    acrossAverage(st.across, gtl, qa);
+                    if (st.acrossSide == 1) {
+                        qp = qa; haveP = true;
+                        if (st.nbr[d][0] !is null) { primitives(*(st.nbr[d][0].fs), qm); haveM = true; }
+                    } else {
+                        qm = qa; haveM = true;
+                        if (st.nbr[d][1] !is null) { primitives(*(st.nbr[d][1].fs), qp); haveP = true; }
+                    }
+                } else {
+                    if (st.nbr[d][0] !is null) { primitives(*(st.nbr[d][0].fs), qm); haveM = true; }
+                    if (st.nbr[d][1] !is null) { primitives(*(st.nbr[d][1].fs), qp); haveP = true; }
+                }
+                foreach (v; 0 .. nq) {
+                    if (haveM && haveP) {
+                        number qq = (v == 0) ? qq0 : ((v == 4) ? qq4 : qqv);
+                        slope[si][d][v] = limitedSlope(qc[v] - qm[v], qp[v] - qc[v], qq, epsVA);
+                    } else {
+                        // At the coarse block's edge: no limiter partner, so first order across it.
+                        slope[si][d][v] = 0.0;
+                    }
+                }
+            }
+        }
+        // Ghost states.
+        foreach (ref tg; targets) {
+            auto st = &stencils[tg.stencil];
+            auto gfs = tg.ghost.fs;
+            gfs.copy_values_from(*(st.c.fs));
+            number[nq] q;
+            primitives(*(st.c.fs), q);
+            foreach (d; 0 .. dim) {
+                foreach (v; 0 .. nq) q[v] += slope[tg.stencil][d][v] * tg.off[d];
+            }
+            if (!(q[0].re > 0.0) || !(q[4].re > 0.0)) continue; // keep the injected state
+            gfs.gas.rho = q[0];
+            gfs.vel.set(q[1], q[2], q[3]);
+            gfs.gas.p = q[4];
+            try {
+                gm.update_thermo_from_rhop(gfs.gas);
+                gm.update_sound_speed(gfs.gas);
+                if (blk.myConfig.viscous) gm.update_trans_coeffs(gfs.gas);
+            } catch (Exception e) {
+                gfs.copy_values_from(*(st.c.fs));
+            }
+        }
+    }
+
+private:
+    bool ready;
+    ProlongStencil[] stencils;
+    ProlongTarget[] targets;
+    number[nq][3][] slope;
+
+    /// Volume-weighted primitives of the fine cells beyond the coarse face (for the slope only).
+    void acrossAverage(FluidFVCell[] cells, int gtl, ref number[nq] qa)
+    {
+        foreach (v; 0 .. nq) qa[v] = 0.0;
+        number vol = 0.0;
+        foreach (c; cells) {
+            number[nq] q;
+            primitives(*(c.fs), q);
+            number w = c.volume[gtl];
+            foreach (v; 0 .. nq) qa[v] += w * q[v];
+            vol += w;
+        }
+        foreach (v; 0 .. nq) qa[v] /= vol;
+    }
+
+    void build()
+    {
+        auto fine = cast(SFluidBlock) blk;
+        if (fine is null) throw new Error("AmrProlong: block is not structured.");
+        auto coarse = localStructuredBlock(coarseId, "AmrProlong");
+        immutable int dim = blk.myConfig.dimensions;
+        immutable int dn = coarseFace / 2;
+        immutable int sigma = outwardSign(coarseFace);
+        auto cfaces = coarse.bc[coarseFace].faces;
+        size_t[size_t] stencilOfCoarseFace;
+        immutable size_t[3] cn = [coarse.nic, coarse.njc, coarse.nkc];
+        foreach (ff; blk.bc[which_boundary].faces) {
+            immutable size_t ci = nearestFace(cfaces, ff.pos);
+            auto pf = cfaces[ci];
+            size_t si;
+            if (auto p = ci in stencilOfCoarseFace) {
+                si = *p;
+            } else {
+                ProlongStencil st;
+                st.c = cellBehind(coarse, coarseFace, pf, 0);
+                st.dn = dn;
+                st.acrossSide = (sigma == 1) ? 1 : 0;
+                auto ijk = coarse.to_ijk_indices_for_cell(st.c.id);
+                foreach (d; 0 .. dim) {
+                    foreach (side; 0 .. 2) {
+                        long idx = cast(long) ijk[d] + (side == 0 ? -1 : 1);
+                        if (idx < 0 || idx >= cn[d]) continue;
+                        size_t[3] q = ijk;
+                        q[d] = cast(size_t) idx;
+                        st.nbr[d][side] = coarse.get_cell(q[0], q[1], q[2]);
+                    }
+                }
+                st.nbr[dn][st.acrossSide] = null;
+                si = stencils.length;
+                stencils ~= st;
+                stencilOfCoarseFace[ci] = si;
+            }
+            // Fine cells beyond this coarse face: two layers behind each fine face covering it.
+            foreach (d2; 0 .. 2) stencils[si].across ~= cellBehind(fine, which_boundary, ff, d2);
+            // The two ghosts of this fine face sit inside the coarse cell: the nearer one
+            // a quarter cell from the coarse centre towards the face, the other a quarter away.
+            auto st = &stencils[si];
+            auto g = ghostsOf(which_boundary, ff);
+            foreach (layer; 0 .. 2) {
+                ProlongTarget tg;
+                tg.ghost = g[layer];
+                tg.stencil = si;
+                tg.off[] = 0.0;
+                tg.off[dn] = (layer == 0 ? 0.25 : -0.25) * sigma;
+                foreach (d; 0 .. dim) {
+                    if (d == dn) continue;
+                    // Direction of increasing index d in the coarse block, near this cell.
+                    Vector3 e;
+                    if (st.nbr[d][1] !is null) {
+                        e = st.nbr[d][1].pos[0] - st.c.pos[0];
+                    } else if (st.nbr[d][0] !is null) {
+                        e = st.c.pos[0] - st.nbr[d][0].pos[0];
+                    } else {
+                        continue;
+                    }
+                    Vector3 r = ff.pos - pf.pos;
+                    tg.off[d] = (dot(r, e).re >= 0.0) ? 0.25 : -0.25;
+                }
+                targets ~= tg;
+            }
+        }
+        immutable size_t nAcross = 2 * (1 << (dim - 1));
+        foreach (ref st; stencils) {
+            if (st.across.length != nAcross) {
+                throw new Error(format("AmrProlong: block %d face %s: a coarse cell of block %d has %d fine " ~
+                                       "cells across its face, expected %d.", blk.id, face_name[which_boundary],
+                                       coarseId, st.across.length, nAcross));
+            }
+        }
+        slope.length = stencils.length;
+        ready = true;
+    }
+}
+
+// --- Restriction (coarse side) ---
+
+/**
+ * Set dst to the conservative average of the cells: density over volume;
+ * velocity, mass fractions, mode energies and turbulence over mass; and the
+ * internal energy from the averaged total energy. dst must already hold a
+ * sensible state (its temperatures seed the thermodynamic update). msp and
+ * mmod are workspace of at least the number of species and of energy modes.
+ */
+void conservativeAverage(ref FlowState dst, FluidFVCell[] cells, int gtl, GasModel gm, bool viscous,
+                         number[] msp, number[] mmod)
+{
+    immutable size_t nsp = dst.gas.massf.length;
+    immutable size_t nmodes = dst.gas.u_modes.length;
+    assert(msp.length >= nsp && mmod.length >= nmodes, "conservativeAverage: workspace too small");
+    number vol = 0.0, mass = 0.0, etot = 0.0;
+    number mx = 0.0, my = 0.0, mz = 0.0;
+    foreach (i; 0 .. nsp) msp[i] = 0.0;
+    foreach (i; 0 .. nmodes) mmod[i] = 0.0;
+    number mut = 0.0, kt = 0.0, S = 0.0;
+    version(turbulence) { number[2] mturb; mturb[0] = 0.0; mturb[1] = 0.0; }
+    foreach (c; cells) {
+        auto fs = c.fs;
+        number V = c.volume[gtl];
+        number m = fs.gas.rho * V;
+        vol += V;
+        mass += m;
+        mx += m * fs.vel.x; my += m * fs.vel.y; mz += m * fs.vel.z;
+        number e = fs.gas.u + 0.5 * (fs.vel.x * fs.vel.x + fs.vel.y * fs.vel.y + fs.vel.z * fs.vel.z);
+        foreach (i; 0 .. nmodes) e += fs.gas.u_modes[i];
+        etot += m * e;
+        foreach (i; 0 .. nsp) msp[i] += m * fs.gas.massf[i];
+        foreach (i; 0 .. nmodes) mmod[i] += m * fs.gas.u_modes[i];
+        version(turbulence) { foreach (i; 0 .. 2) mturb[i] += m * fs.turb[i]; }
+        mut += V * fs.mu_t; kt += V * fs.k_t; S += V * fs.S;
+    }
+    dst.gas.rho = mass / vol;
+    dst.vel.set(mx / mass, my / mass, mz / mass);
+    number ke = 0.5 * (dst.vel.x * dst.vel.x + dst.vel.y * dst.vel.y + dst.vel.z * dst.vel.z);
+    number umodes = 0.0;
+    foreach (i; 0 .. nmodes) { dst.gas.u_modes[i] = mmod[i] / mass; umodes += dst.gas.u_modes[i]; }
+    dst.gas.u = etot / mass - ke - umodes;
+    foreach (i; 0 .. nsp) dst.gas.massf[i] = msp[i] / mass;
+    version(turbulence) { foreach (i; 0 .. 2) dst.turb[i] = mturb[i] / mass; }
+    dst.mu_t = mut / vol; dst.k_t = kt / vol; dst.S = S / vol;
+    gm.update_thermo_from_rhou(dst.gas);
+    gm.update_sound_speed(dst.gas);
+    if (viscous) gm.update_trans_coeffs(dst.gas);
+}
+
+class GhostCellAmrRestrict : GhostCellEffect {
+public:
+    int[] fineIds;
+    int[] fineFaces;
+
+    this(int id, int boundary, int[] fineIds, int[] fineFaces)
+    {
+        super(id, boundary, "AmrRestrict");
+        if (fineIds.length != fineFaces.length || fineIds.length == 0) {
+            throw new Error("AmrRestrict: other_blocks and other_faces must be non-empty and of equal length.");
+        }
+        this.fineIds = fineIds.dup;
+        this.fineFaces = fineFaces.dup;
+    }
+
+    override string toString() const
+    {
+        return format("AmrRestrict(fine_blocks=%s)", fineIds);
+    }
+
+    override void apply_unstructured_grid(double t, int gtl, int ftl)
+    {
+        throw new Error("AmrRestrict is only for structured blocks.");
+    }
+
+    override void apply_for_interface_unstructured_grid(double t, int gtl, int ftl, FVInterface f)
+    {
+        throw new Error("AmrRestrict is only for structured blocks.");
+    }
+
+    override void apply_for_interface_structured_grid(double t, int gtl, int ftl, FVInterface f) {}
+
+    override void apply_structured_grid(double t, int gtl, int ftl)
+    {
+        if (!ready) build();
+        auto gm = blk.myConfig.gmodel;
+        immutable bool viscous = blk.myConfig.viscous;
+        foreach (i, ref g; ghosts) {
+            foreach (layer; 0 .. 2) {
+                auto gfs = g[layer].fs;
+                auto src = sources[i][layer];
+                // Seed with a fine cell's state, so the update starts from sensible temperatures.
+                gfs.copy_values_from(*(src[0].fs));
+                try {
+                    conservativeAverage(*gfs, src, gtl, gm, viscous, wsp, wmod);
+                } catch (Exception e) {
+                    gfs.copy_values_from(*(src[0].fs));
+                }
+            }
+        }
+    }
+
+private:
+    bool ready;
+    FluidFVCell[2][] ghosts;
+    FluidFVCell[][2][] sources; // per coarse face, per ghost layer: the fine cells it covers
+    number[] wsp, wmod;         // workspace for conservativeAverage
+
+    void build()
+    {
+        auto coarse = cast(SFluidBlock) blk;
+        if (coarse is null) throw new Error("AmrRestrict: block is not structured.");
+        auto joins = buildCoarseJoin(coarse, which_boundary, fineIds, fineFaces, "AmrRestrict");
+        ghosts.length = joins.length;
+        sources.length = joins.length;
+        wsp.length = blk.myConfig.gmodel.n_species;
+        wmod.length = blk.myConfig.gmodel.n_modes;
+        foreach (i, ref j; joins) {
+            ghosts[i] = ghostsOf(which_boundary, j.coarse);
+            foreach (k, ff; j.fine) {
+                foreach (layer; 0 .. 2) {
+                    // Coarse ghost layer n covers fine depths 2n and 2n+1.
+                    foreach (d2; 0 .. 2) {
+                        sources[i][layer] ~= cellBehind(j.fineBlk[k], j.fineBoundary[k], ff, 2 * layer + d2);
+                    }
+                }
+            }
+        }
+        ready = true;
+    }
+}
+
+// --- Refluxing (coarse side) ---
+
+class BFE_AmrReflux : BoundaryFluxEffect {
+public:
+    int[] fineIds;
+    int[] fineFaces;
+
+    this(int id, int boundary, int[] fineIds, int[] fineFaces)
+    {
+        super(id, boundary, "AmrReflux");
+        if (fineIds.length != fineFaces.length || fineIds.length == 0) {
+            throw new Error("AmrReflux: other_blocks and other_faces must be non-empty and of equal length.");
+        }
+        this.fineIds = fineIds.dup;
+        this.fineFaces = fineFaces.dup;
+    }
+
+    override string toString() const
+    {
+        return format("AmrReflux(fine_blocks=%s)", fineIds);
+    }
+
+    override void apply_unstructured_grid(double t, int gtl, int ftl)
+    {
+        throw new Error("AmrReflux is only for structured blocks.");
+    }
+
+    override void apply_for_interface_unstructured_grid(double t, int gtl, int ftl, FVInterface f)
+    {
+        throw new Error("AmrReflux is only for structured blocks.");
+    }
+
+    // In the NK preconditioner the coarse face keeps its own flux (its local dependence).
+    override void apply_for_interface_structured_grid(double t, int gtl, int ftl, FVInterface f) {}
+
+    override void apply_structured_grid(double t, int gtl, int ftl)
+    {
+        if (!ready) build();
+        foreach (i, ref j; joins) {
+            auto F = j.coarse.F;
+            foreach (q; 0 .. F.length) F[q] = 0.0;
+            number Ac = j.coarse.area[gtl];
+            foreach (k, ff; j.fine) {
+                number w = sign[i][k] * ff.area[gtl] / Ac;
+                foreach (q; 0 .. F.length) F[q] += w * ff.F[q];
+            }
+        }
+    }
+
+private:
+    bool ready;
+    JoinFace[] joins;
+    double[][] sign; // +1 where the fine face normal points the same way as the coarse one
+
+    void build()
+    {
+        auto coarse = cast(SFluidBlock) blk;
+        if (coarse is null) throw new Error("AmrReflux: block is not structured.");
+        joins = buildCoarseJoin(coarse, which_boundary, fineIds, fineFaces, "AmrReflux");
+        sign.length = joins.length;
+        foreach (i, ref j; joins) {
+            foreach (ff; j.fine) sign[i] ~= (dot(j.coarse.n, ff.n).re >= 0.0) ? 1.0 : -1.0;
+        }
+        ready = true;
+    }
+}
