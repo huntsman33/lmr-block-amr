@@ -44,7 +44,7 @@ The cost is refinement granularity, plus ghost-cell overhead, which grows as blo
 |---|---|---|
 | H1 | `lua-modules/globalconfig.lua` | Nothing needed. `configOptionsHidden` is a global, so `amr.lua` can register `configOptionsHidden.amr = {enabled=false}` when loaded. Without that, `config.amr = ...` is rejected ("cannot be set in 'config' table"). |
 | H2 | `prepsim.lua` | One line: `if config.amr.enabled then amr.prep(...) end`. It writes `config/amr.json`, checks the block sizes, and writes the base-forest file. **Not needed so far:** `amr.lua` wraps `buildRuntimeConfigFiles` instead. |
-| H3 | `init.d` (after the blocks are built) | `amr.initialize()`: read `amr.json` and build the forest over the base blocks. **Built in Stage B** in `timemarching.d` (`initTimeMarchingSimulation`), as two calls: `amr_init_thread_pool` right after `initThreadPool`, because the pool must be sized for the refined block count before it is first used, and `amr_initialise` after `orderBlocksBySize`. |
+| H3 | `init.d` (after the blocks are built) | `amr.initialize()`: read `amr.json` and build the forest over the base blocks. **Built in Stage B** in `timemarching.d` (`initTimeMarchingSimulation`), as two calls: `amr_init_thread_pool` right after `initThreadPool`, because the pool must be sized for the refined block count before it is first used, and `amr_initialise` after `orderBlocksBySize`. A third call, `amr_base_flow_snapshot`, wraps `initFluidBlocksFlowField`: on restart from an adapted snapshot the base blocks read the initial snapshot's flow, and `amr_initialise` then replaces them with the snapshot's leaves. |
 | H4 | `timemarching.d` (top of the loop, **before** `determine_time_step_size()`) | `amr.regrid()` every N steps (**built in Stage B**, `amr_regrid_at_step_start`). It creates and destroys `SFluidBlock`s; updates `globalBlocks`, `localFluidBlocks` and `localFluidBlocksBySize`; and resizes `local_dt_allow`, `local_cfl_max` and the like, which are sized once at loop entry. Doing it before the time-step calculation avoids the Courant jump seen in OpenFOAM (R15). |
 | H5 | `timemarching.d`, snapshot write | `amr.writeForest(tindx)`: the leaf list (ids, levels, parents, ranks) per snapshot. Grids are written per snapshot, as for moving grids. **Built in Stage B** (`amr_write_snapshot`). |
 | H6 | `main.d` command table | `commands["amr-..."]`: post-processing aware of changing blocks (`snapshot2vtk` reads a fixed `nFluidBlocks`). **Not needed so far:** `lmr-amr snapshot` turns any snapshot into a standalone simulation directory for the usual commands. |
@@ -312,8 +312,21 @@ AMR is nearly as accurate as uniform 160, with 2.4× fewer cell-steps and 1.45×
 Building new blocks costs about 3 ms each (allocation), which is why retired blocks are reused.
 
 **Open:**
-- Restart from an adapted snapshot: `lmr run` refuses it. It needs H3 to rebuild the snapshot's block layout from `amr-forest.json`.
 - Not supported in the loop: history cells, loads, solid blocks, moving grids, user-defined source terms.
 - MPI (Stage C). Steady NK runs still adapt offline (H7, Stage D).
 - The base blocks are tiled into leaves at step 0. The snapshot 0000 written by prep keeps the base layout.
 - Away from the regrids, the 8×8 leaves cost about 1.5× more per cell-step than 32×32 blocks (1.02 against 0.68 µs), mostly in their ghost cells.
+
+### Restart from an adapted snapshot (done, 2026-12-15)
+
+`lmr run -s N` continues an in-loop run from any snapshot.
+- **Core:** one more call in H3 (`patches/0004`). An adapted snapshot's files are leaf blocks, which do not fit the base blocks the core builds, so `amr_base_flow_snapshot` points `initFluidBlocksFlowField` at the initial snapshot (whose grids the base blocks already come from).
+- **Restore:** `amr_initialise` then reads the forest from the snapshot's `amr-forest.json` and each leaf's grid and flow from its files, and builds the leaves with the regrid's own `rebuildBlocks`. Grids and fields are written exactly (18 digits, or raw binary), so the blocks are the ones the run had.
+- **Checks:** `block_size` and the base-block count must match the snapshot, and `max_level` must cover its deepest leaf; the thresholds may change between legs. Without in-loop AMR, `lmr run` refuses an adapted snapshot and names `lmr-amr snapshot`.
+- **Regrid log:** keeps the lines before the snapshot's step, marks the restart, and continues, so cost accounting covers the whole run.
+
+**Check** (forward step, t = 1, about 1360 steps): a continuous run against one stopped at step 600 and restarted.
+- Same leaves at every later snapshot (504 blocks at the end), the same times to every digit, and the same regrid log (steps, times, block counts).
+- Flow fields agree to 1e-14 of each variable's range just after the restart, growing to 1e-11 by the end.
+- The core's own restart, on a uniform mesh without AMR, differs by the same 1e-14: it saves primitive variables and re-encodes the conserved ones. The AMR restart adds nothing to that.
+- A restart from a snapshot between regrid steps (step 656) also works; the next regrid comes at step 660, as in the continuous run.

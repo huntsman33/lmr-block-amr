@@ -21,7 +21,12 @@ Stage B so far, all inside `lmr` built with `WITH_AMR=1` (see Requirements):
    of the step and before the time step is chosen, blocks are refined and
    coarsened in place (hooks H3–H5). Shared memory only.
 
-Next: re-run the wedge and sphere studies as a regression check, then MPI (Stage C).
+   A transient run can restart from any snapshot, adapted or not
+   (`lmr run -s N`): the leaves are rebuilt from the snapshot's
+   `amr-forest.json`, grids and flow files (hook H3c), and the run continues
+   as if it had not stopped.
+
+Next: MPI (Stage C).
 
 Stage A, offline steady adaptation: `lmr-amr adapt` runs between steady Newton–Krylov solves:
 1. converge on the base mesh;
@@ -52,7 +57,7 @@ Limitations:
 - Structured base blocks only.
 - Curved-boundary snapping is 2D only.
 - Steady runs adapt offline, between solves; transient runs adapt in the loop.
-- In-loop runs cannot restart from an adapted snapshot yet, and do not support history cells, loads, solid blocks or moving grids.
+- In-loop runs do not support history cells, loads, solid blocks or moving grids.
 
 These are the subjects of Stages B–E.
 
@@ -73,7 +78,7 @@ These are the subjects of Stages B–E.
   | `0001-mapped-cell-gradient-guard` | `exchange_convective_gradient_phase2` skips least-squares gradients that structured blocks never allocate; without it, second-order runs with `--joins=mapped` segfault |
   | `0002-amr-build-switch` | `make WITH_AMR=1` adds `-version=amr` and the sources in `$(AMR_DIR)/amr_files.mk` (`AMR_DIR` defaults to `src/lmr/amr`) |
   | `0003-amr-bc-factory-hooks` | the boundary-condition factories build the AMR effects named in the config (hook H9) |
-  | `0004-amr-time-loop-hooks` | `timemarching.d`: set up in-loop AMR (H3), regrid at the top of the step (H4), write each snapshot's block layout (H5) |
+  | `0004-amr-time-loop-hooks` | `timemarching.d`: set up in-loop AMR and restore an adapted snapshot on restart (H3), regrid at the top of the step (H4), write each snapshot's block layout (H5) |
 
   An `lmr` without `WITH_AMR=1` rejects the conservative joins as an unknown effect type; use `lmr-amr adapt --joins=mapped` with it.
 
@@ -107,6 +112,14 @@ lmr-amr snapshot --snapshot=40 --out=t4/lmrsim && cd t4 && lmr snapshot2vtk
 counts, time per phase); `lmrsim/amr/regrid.log` records the block count at
 every regrid.
 
+To continue a run, restart it from a snapshot as usual, e.g. `lmr run -s -1`
+(the last one). The snapshot's leaves are rebuilt exactly, so the run carries on
+as if it had not stopped. The AMR thresholds (`f_refine`, `f_coarsen`,
+`buffer_blocks`, `regrid_interval`, ...) may change between legs, but
+`block_size` must not, and `max_level` must not drop below the snapshot's
+deepest level. A snapshot with leaf blocks needs in-loop AMR to restart from;
+`lmr run` without it says so.
+
 For a **steady** run, adapt between solves:
 
 ```
@@ -124,7 +137,7 @@ For steady runs on fine structured meshes, set `config.epsilon_van_albada = 1.0e
 |---|---|
 | `lmramr.d`, `forest.d`, `gridinterp.d`, `transfer.d`, `simfiles.d` | `lmr-amr` (D) |
 | `adapt.d` | the adaptation core shared by `lmr-amr` and `lmr`: leaf choice, child grids, leaf boundary conditions |
-| `coarsefine.d`, `regrid.d`, `amr_files.mk` | the AMR runtime compiled into `lmr` (`WITH_AMR=1`): conservative coarse-fine joins, in-loop regrid |
+| `coarsefine.d`, `regrid.d`, `amr_files.mk` | the AMR runtime compiled into `lmr` (`WITH_AMR=1`): conservative coarse-fine joins, in-loop regrid and restart |
 | `lua/amr.lua` | prep-time module (`config.amr`, curved-boundary data) |
 | `examples/` | wedge, cone and sphere (steady), forward step (transient) validation studies |
 | `amr_test.d` | unit tests (`make test`) |

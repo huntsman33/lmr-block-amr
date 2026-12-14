@@ -3,6 +3,7 @@
  * Compiled into lmr with -version=amr; called from the core through hooks:
  *
  *   H3  amr_init_thread_pool(), amr_initialise()   initTimeMarchingSimulation (timemarching.d)
+ *       amr_base_flow_snapshot()                   the snapshot the base blocks' flow is read from
  *   H4  amr_regrid_at_step_start()                 top of the time-stepping loop, before the
  *                                                  time-step size is chosen (R15)
  *   H5  amr_write_snapshot()                       writeSnapshotFiles_timemarching (timemarching.d)
@@ -25,9 +26,14 @@
  * leaf grids and amr-forest.json, and `lmr-amr snapshot` turns any snapshot
  * into a standalone simulation directory for the usual lmr tools.
  *
+ * Restart (`lmr run --snapshot-start=N`) from an adapted snapshot: the core
+ * builds the base blocks as usual, from the initial snapshot's grids and (H3c)
+ * flow, and amr_initialise() then replaces them with snapshot N's leaves: the
+ * forest from its amr-forest.json, and each leaf's grid and flow from its files,
+ * read exactly as written. The run then continues as if it had not stopped.
+ *
  * Scope: shared memory, transient (time-marching) runs, structured fluid
- * blocks, fixed grids, no solid blocks, history cells, loads or block marching,
- * and no restart from an adapted snapshot yet.
+ * blocks, fixed grids, no solid blocks, history cells, loads or block marching.
  */
 
 module lmr.amr.regrid;
@@ -55,7 +61,8 @@ import util.lua;
 import lmr.amr.adapt;
 import lmr.amr.forest;
 import lmr.amr.gridinterp;
-import lmr.amr.simfiles : deepCopy, readJSON, writeJSON, writeStructuredGrid;
+import lmr.amr.simfiles : deepCopy, readFluidFile, readFluidVariables, readJSON, readStructuredGrid, writeJSON,
+                          writeStructuredGrid;
 import lmr.amr.transfer;
 
 import lmr.bc;
@@ -87,6 +94,24 @@ void amr_init_thread_pool(int maxCPUs)
     else { defaultPoolThreads(max(0, maxCPUs - 1)); }
 }
 
+/**
+ * H3c: the snapshot whose flow files the core reads into the base blocks.
+ * An adapted snapshot holds leaf blocks, which do not match the base blocks, so
+ * the base blocks then start from the initial snapshot (whose grids they are
+ * built from, for fixed grids) and amr_initialise() restores the leaves.
+ */
+int amr_base_flow_snapshot(int snapshotStart)
+{
+    if (snapshotStart <= 0 || !snapshotIsAdapted(snapshotStart)) return snapshotStart;
+    if (!readSettings().active) {
+        throw new Exception(format("Snapshot %d holds AMR leaf blocks. Restart it with in-loop AMR enabled " ~
+                                   "(config.amr with regrid_interval > 0, transient), or make a standalone " ~
+                                   "directory from it with `lmr-amr snapshot --snapshot=%d --out=DIR/lmrsim`.",
+                                   snapshotStart, snapshotStart));
+    }
+    return lmrCfg.initialFieldDir;
+}
+
 /// H3b: set up the runtime once the base blocks, their flow and exchanges are initialised.
 void amr_initialise(JSONValue cfgData, int snapshotStart)
 {
@@ -112,6 +137,17 @@ void amr_write_snapshot(int tindx)
 // --- Settings ---
 
 private AmrRuntime rt;
+
+private string forestFile(int tindx) { return buildPath(snapshotDirectory(tindx), "amr-forest.json"); }
+
+/// Does snapshot tindx hold leaf blocks (rather than the base blocks)?
+private bool snapshotIsAdapted(int tindx)
+{
+    auto fname = forestFile(tindx);
+    if (!exists(fname)) return false;
+    auto j = readJSON(fname);
+    return ("adapted" in j) && j["adapted"].type == JSONType.true_;
+}
 
 private struct Settings {
     bool active;
@@ -201,8 +237,8 @@ public:
         if (exists(workDir)) rmdirRecurse(workDir);
         mkdirRecurse(workDir);
         writeBase();
-        std.file.write(buildPath(lmrCfg.simDir, "amr", "regrid.log"),
-                       format("# step time blocks seconds-in-regrid (cells per block: %d)\n", F.cellsPerLeaf()));
+        if (snapshotStart > 0 && snapshotIsAdapted(snapshotStart)) restore(snapshotStart);
+        startRegridLog(snapshotStart);
         if (cfg.is_master_task) {
             writefln("AMR: in-loop block refinement, %d base blocks, block_size %s, max_level %d, " ~
                      "regrid every %d steps, sensor %s (refine > %g, coarsen < %g), buffer %d",
@@ -313,23 +349,122 @@ public:
         auto oldBlocks = localFluidBlocks.dup;
         rebuildBlocks(NF, keptFrom, oldBlocks, newGrids, newData);
         // 7. The runtime's own view of the new blocks.
+        adopt(NF, keptFrom, newGrids);
+        nCreated += newLeaves.length - oldKept.count(true);
+        nDropped += nOld - oldKept.count(true);
+        ++nChanges;
+        return true;
+    }
+
+    /// Make NF the current forest, once the core's blocks match it.
+    void adopt(Forest NF, const long[] keptFrom, StructuredGrid[] newGrids)
+    {
         OldBlock[] newBoxes;
         StructuredGrid[] grids2;
-        foreach (n, L; newLeaves) {
+        foreach (n, L; NF.leaves) {
             auto ob = new OldBlock();
             ob.id = to!int(n); ob.root = L.root; ob.level = L.level; ob.lo = NF.leafLo(L); ob.nc = bs;
             newBoxes ~= ob;
             grids2 ~= (keptFrom[n] >= 0) ? grids[keptFrom[n]] : newGrids[n];
         }
-        size_t created = newLeaves.length - oldKept.count(true);
-        nCreated += created;
-        nDropped += nOld - oldKept.count(true);
         boxes = newBoxes;
         grids = grids2;
         F = NF;
         haveLeaves = true;
-        ++nChanges;
-        return true;
+    }
+
+    /**
+     * Restart: replace the base blocks with the leaves of adapted snapshot tindx.
+     * The forest comes from its amr-forest.json; each leaf's grid and flow from its
+     * files, which hold the values the run had (grids and fields are written with
+     * 18 digits). The settings that define the leaves must not have changed.
+     */
+    void restore(int tindx)
+    {
+        alias cfg = GlobalConfig;
+        auto sw = StopWatch(AutoStart.yes);
+        auto fj = readJSON(forestFile(tindx));
+        string where = format("restart from snapshot %d", tindx);
+        if (fj["dimensions"].integer != dim) throw new Exception(where ~ ": the snapshot has other dimensions.");
+        auto sbs = fj["block_size"].array;
+        foreach (d; 0 .. dim) {
+            if (sbs[d].integer != bs[d]) {
+                throw new Exception(format("%s: config.amr.block_size is %s, but the snapshot's leaves have %s.",
+                                           where, bs[0 .. dim], sbs.map!(v => v.integer).array));
+            }
+        }
+        Leaf[] leaves;
+        foreach (lv; fj["leaves"].array) {
+            auto a = lv.array.map!(v => v.integer).array;
+            leaves ~= Leaf(to!int(a[0]), to!int(a[1]), [a[2], a[3], a[4]]);
+        }
+        if (leaves.length != fj["nblocks"].integer) throw new Exception(where ~ ": amr-forest.json is inconsistent.");
+        foreach (L; leaves) {
+            if (L.root < 0 || L.root >= roots.length) {
+                throw new Exception(format("%s: a leaf of base block %d, but the run has %d base blocks.",
+                                           where, L.root, roots.length));
+            }
+            if (L.level > P.maxLevel) {
+                throw new Exception(format("%s: the snapshot has level-%d blocks; config.amr.max_level is %d.",
+                                           where, L.level, P.maxLevel));
+            }
+        }
+        auto NF = new Forest(dim, P.maxLevel, bs, roots);
+        NF.setLeaves(leaves);
+        auto fileVars = readFluidVariables(lmrCfg.simDir);
+        if (fileVars != vars) {
+            throw new Exception(format("%s: the snapshot's fluid variables %s differ from this run's %s.",
+                                       where, fileVars, vars));
+        }
+        // Grids and flow of every leaf, as written.
+        immutable size_t n = leaves.length;
+        immutable size_t ncells = F.cellsPerLeaf();
+        auto newGrids = new StructuredGrid[](n);
+        auto newData = new double[][][](n);
+        foreach (b, L; parallel(leaves, 1)) {
+            auto g = readStructuredGrid(gridFilename(tindx, to!int(b)), cfg.grid_format);
+            if (g.niv != bs[0] + 1 || g.njv != bs[1] + 1 || (dim == 3 && g.nkv != bs[2] + 1)) {
+                throw new Exception(format("%s: the grid of block %d does not have block_size cells.", where, b));
+            }
+            while (g.bcTags.length < 2 * dim) g.bcTags ~= "";
+            foreach (f; 0 .. 2 * dim) g.bcTags[f] = NF.faceOnRootBoundary(b, f) ? roots[L.root].grid.bcTags[f] : "";
+            newGrids[b] = g;
+            newData[b] = readFluidFile(fluidFilename(tindx, to!int(b)), cfg.field_format, vars.length, ncells);
+        }
+        auto keptFrom = new long[](n);
+        keptFrom[] = -1;
+        rebuildBlocks(NF, keptFrom, localFluidBlocks.dup, newGrids, newData);
+        adopt(NF, keptFrom, newGrids);
+        if (cfg.is_master_task) {
+            writefln("AMR: restored the %d blocks (%d cells, up to level %d) of snapshot %d in %.2f s",
+                     n, n * ncells, leaves.map!(L => L.level).maxElement, tindx, sw.peek.total!"usecs" / 1.0e6);
+        }
+    }
+
+    /**
+     * The regrid log. A restart keeps the lines of the steps before the restart
+     * snapshot (the regrid at the snapshot's step came after it was written) and
+     * carries on from there, so the log describes the run that reached this point.
+     */
+    void startRegridLog(int snapshotStart)
+    {
+        auto logName = buildPath(lmrCfg.simDir, "amr", "regrid.log");
+        string text = format("# step time blocks seconds-in-regrid (cells per block: %d)\n", F.cellsPerLeaf());
+        if (snapshotStart > 0 && exists(forestFile(snapshotStart)) && exists(logName)) {
+            immutable long restartStep = readJSON(forestFile(snapshotStart))["step"].integer;
+            foreach (line; readText(logName).splitLines()) {
+                auto w = line.split();
+                if (w.length < 4 || line.startsWith("#")) {
+                    if (line.startsWith("# restart")) text ~= line ~ "\n";
+                    continue;
+                }
+                if (to!long(w[0]) >= restartStep) break;
+                text ~= line ~ "\n";
+                secondsInRegrid = to!double(w[3]);
+            }
+            text ~= format("# restart from snapshot %d at step %d\n", snapshotStart, restartStep);
+        }
+        std.file.write(logName, text);
     }
 
     /// The sensor of every interior cell of blk: the largest relative jump to a face
@@ -631,10 +766,6 @@ public:
         no(cfg.n_ghost_cell_layers != 2, "n_ghost_cell_layers other than 2");
         foreach (b; 0 .. cfg.nFluidBlocks) {
             no(cast(SFluidBlock) globalBlocks[b] is null, "unstructured blocks");
-        }
-        if (snapshotStart > 0) {
-            no(exists(buildPath(snapshotDirectory(snapshotStart), "amr-forest.json")),
-               "restarting from an adapted snapshot");
         }
         if (P.regridInterval % cfg.cfl_count != 0) {
             throw new Exception(format("config.amr.regrid_interval (%d) must be a multiple of cfl_count (%d), " ~
