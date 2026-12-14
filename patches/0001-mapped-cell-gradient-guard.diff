@@ -1,0 +1,14 @@
+diff --git a/src/lmr/bc/ghost_cell_effect/mapped_cell_copy.d b/src/lmr/bc/ghost_cell_effect/mapped_cell_copy.d
+index 78494d47..56567e98 100644
+--- a/src/lmr/bc/ghost_cell_effect/mapped_cell_copy.d
++++ b/src/lmr/bc/ghost_cell_effect/mapped_cell_copy.d
+@@ -1358,6 +1358,9 @@ public:
+         } else { // not mpi_parallel
+             // For a single process, just access the data directly.
+             foreach (i, mygc; ghost_cells) {
++                // Structured blocks reconstruct along index lines and allocate no
++                // least-squares gradients, so there is nothing to copy for them.
++                if (mygc.gradients is null || mapped_cells[i].gradients is null) continue;
+                 mygc.gradients.copy_values_from(*(mapped_cells[i].gradients));
+             }
+         }
