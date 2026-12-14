@@ -34,7 +34,7 @@ include $(NM_DIR)/nm_files.mk
 NTYPES_FILES := $(SRC_DIR)/ntypes/complex.d
 GZIP_FILES := $(SRC_DIR)/extern/gzip/gzip.d
 
-AMR_LIB_FILES := simfiles.d gridinterp.d forest.d transfer.d
+AMR_LIB_FILES := simfiles.d gridinterp.d forest.d transfer.d adapt.d
 AMR_MAIN := lmramr.d
 DEP_FILES := $(GEOM_D_FILES) $(NM_FILES) $(NTYPES_FILES) $(GZIP_FILES)
 
