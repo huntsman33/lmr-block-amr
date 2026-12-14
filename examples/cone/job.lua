@@ -15,8 +15,20 @@ config.axisymmetric = true
 config.field_format = fileFmt
 config.grid_format = fileFmt
 setGasModel('ideal-air.gas')
-initial = FlowState:new{p=5955.0, T=304.0}
 inflow = FlowState:new{p=95.84e3, T=1103.0, velx=1000.0}
+-- Initial state over the cone (block 1), from CONE_INIT:
+--   "rest" (default): the sg-minimal still gas, p = 5955 Pa, T = 304 K
+--   "freestream": the inflow state everywhere
+--   a number f in (0, 1): free-stream p and T, moving at f times the free-stream speed
+local init = os.getenv("CONE_INIT") or "rest"
+if init == "rest" then
+   initial = FlowState:new{p=5955.0, T=304.0}
+elseif init == "freestream" then
+   initial = inflow
+else
+   initial = FlowState:new{p=95.84e3, T=1103.0, velx=tonumber(init)*1000.0}
+end
+print("Cone initial state: " .. init)
 flowDict = {initial=initial, inflow=inflow}
 -- Faces without a BC tag (the axis, the cone surface and the top) are slip walls.
 bcDict = {

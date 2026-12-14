@@ -9,6 +9,7 @@
 #
 # Runs go in ./study/<name>, one at a time (benchmark on an idle machine).
 # Each AMR cycle restarts from the solution transferred by lmr-amr.
+# LMR_AMR_ARGS adds lmr-amr adapt options (e.g. --f-refine=0.3 --buffer=0); AMR_TAG suffixes the run directory.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -49,12 +50,12 @@ uniform() {
 }
 
 amr() {
-    local dir="$STUDY/amr-bs${CONE_BS:-8}"
+    local dir="$STUDY/amr-bs${CONE_BS:-8}${AMR_TAG:-}"
     prep_case "$dir" 4
     local total_cs=0 total_wall=0 c
     for c in 0 1 2; do
         if [ "$c" -gt 0 ]; then
-            lmr-amr adapt --out=lmrsim-next > "adapt-$c.log"
+            lmr-amr adapt ${LMR_AMR_ARGS:-} --out=lmrsim-next > "adapt-$c.log"
             mv lmrsim "lmrsim-cycle$((c - 1))"
             mv lmrsim-next lmrsim
         fi
