@@ -98,8 +98,10 @@ class OldSolution {
     /// The old block and cell containing point hp, given in half-fcu.
     bool find(int root, const long[3] hp, out OldBlock ob, out int[3] ci)
     {
-        if (lastHit !is null && lastHit.root == root && contains(lastHit, hp, ci)) {
-            ob = lastHit;
+        // Read the cache once: transfers run in parallel and share this object.
+        auto hit = lastHit;
+        if (hit !is null && hit.root == root && contains(hit, hp, ci)) {
+            ob = hit;
             return true;
         }
         foreach (b; byRoot[root]) {
@@ -267,7 +269,7 @@ double leafSensorMax(const Forest F, OldSolution S, const Leaf L)
 }
 
 struct TransferStats {
-    size_t injected, linear, averaged, fallbacks;
+    size_t injected, linear, averaged, fallbacks, unconserved;
 }
 
 /**
@@ -286,6 +288,10 @@ double[][] transferToLeaf(const Forest F, OldSolution S, const Leaf L, Structure
     int[3] n = 1;
     foreach (d; 0 .. F.dim) n[d] = F.bs[d];
     double[] val; val.length = nvars;
+    // Conservation groups: the new cells refined from one old cell, or one new cell
+    // coarsened from several. Each gets the old mass, momentum and total energy.
+    ConsGroup[] groups;
+    size_t[size_t] groupOfParent; // key: old block id * 2^32 + old cell index
 
     foreach (k; 0 .. n[2]) {
         foreach (j; 0 .. n[1]) {
@@ -323,8 +329,23 @@ double[][] transferToLeaf(const Forest F, OldSolution S, const Leaf L, Structure
                     } else {
                         ++stats.injected;
                     }
+                    if (ob.level < L.level) {
+                        immutable size_t key = (cast(size_t) ob.id << 32) + io;
+                        if (auto gp = key in groupOfParent) {
+                            groups[*gp].cells ~= ic;
+                        } else {
+                            ConsGroup grp;
+                            grp.cells ~= ic;
+                            cellConserved(ob.data, io, vi, grp.mass, grp.mom, grp.energy);
+                            groupOfParent[key] = groups.length;
+                            groups ~= grp;
+                        }
+                    }
                 } else {
-                    averageOldCells(F, S, L, lo, cs, c, ob.level, vi, val);
+                    ConsGroup grp;
+                    grp.cells ~= ic;
+                    averageOldCells(F, S, L, lo, cs, c, ob.level, vi, val, grp);
+                    groups ~= grp;
                     ++stats.averaged;
                 }
                 normaliseMassFractions(val, vi);
@@ -333,7 +354,78 @@ double[][] transferToLeaf(const Forest F, OldSolution S, const Leaf L, Structure
         }
     }
     setGeometry(F, g, out_, vi, axisymmetric, trueCentroids);
+    foreach (ref grp; groups) {
+        if (!conserveGroup(out_, grp, vi)) ++stats.unconserved;
+    }
     return out_;
+}
+
+/// New cells that together carry the conserved quantities of some old cells.
+struct ConsGroup {
+    size_t[] cells;
+    double mass = 0.0, energy = 0.0;
+    double[3] mom = [0.0, 0.0, 0.0];
+}
+
+/// Mass, momentum and total energy (rho * vol * (e + |v|^2/2)) of cell c.
+private void cellConserved(const double[][] data, size_t c, const VarIndex vi,
+                           out double mass, out double[3] mom, out double energy)
+{
+    immutable double m = data[vi.rho][c] * data[vi.vol][c];
+    mass = m;
+    double ke = 0.0;
+    foreach (d; 0 .. 3) {
+        mom[d] = 0.0;
+        if (vi.vel[d] < 0) continue;
+        immutable double u = data[vi.vel[d]][c];
+        mom[d] = m * u;
+        ke += 0.5 * u * u;
+    }
+    energy = (vi.e >= 0) ? m * (data[vi.e][c] + ke) : 0.0;
+}
+
+/**
+ * Adjust the group's new cells so they carry exactly the group's mass
+ * (density scaled), momentum (a common velocity shift) and total energy (a
+ * common shift of e, or a scaling of e if a shift would make one negative).
+ * The volumes must already be set. Returns false if the energy could not be
+ * matched with positive e (the cells are then left with the matched mass and
+ * momentum only).
+ */
+bool conserveGroup(double[][] data, const ref ConsGroup grp, const VarIndex vi)
+{
+    double m = 0.0;
+    foreach (c; grp.cells) m += data[vi.rho][c] * data[vi.vol][c];
+    if (!(m > 0.0) || !(grp.mass > 0.0)) return false;
+    immutable double scale = grp.mass / m;
+    foreach (c; grp.cells) data[vi.rho][c] *= scale;
+    foreach (d; 0 .. 3) {
+        if (vi.vel[d] < 0) continue;
+        double p = 0.0;
+        foreach (c; grp.cells) p += data[vi.rho][c] * data[vi.vol][c] * data[vi.vel[d]][c];
+        immutable double du = (grp.mom[d] - p) / grp.mass;
+        foreach (c; grp.cells) data[vi.vel[d]][c] += du;
+    }
+    if (vi.e < 0) return true;
+    double ke = 0.0, ei = 0.0;
+    foreach (c; grp.cells) {
+        immutable double mc = data[vi.rho][c] * data[vi.vol][c];
+        double k2 = 0.0;
+        foreach (d; 0 .. 3) if (vi.vel[d] >= 0) k2 += 0.5 * data[vi.vel[d]][c] ^^ 2;
+        ke += mc * k2;
+        ei += mc * data[vi.e][c];
+    }
+    immutable double de = (grp.energy - ke - ei) / grp.mass;
+    bool ok = true;
+    foreach (c; grp.cells) if (!(data[vi.e][c] + de > 0.0)) ok = false;
+    if (ok) {
+        foreach (c; grp.cells) data[vi.e][c] += de;
+        return true;
+    }
+    immutable double target = grp.energy - ke;
+    if (!(target > 0.0) || !(ei > 0.0)) return false;
+    foreach (c; grp.cells) data[vi.e][c] *= target / ei;
+    return true;
 }
 
 private bool physical(const double[] val, const VarIndex vi)
@@ -355,7 +447,7 @@ private void normaliseMassFractions(double[] val, const VarIndex vi)
 
 /// Conservative average of the old cells under new cell c (coarsening).
 private void averageOldCells(const Forest F, OldSolution S, const Leaf L, const long[3] lo, long cs,
-                             const int[3] c, int oldLevel, const VarIndex vi, double[] val)
+                             const int[3] c, int oldLevel, const VarIndex vi, double[] val, ref ConsGroup grp)
 {
     immutable size_t nvars = val.length;
     immutable long csOld = F.cellSize(oldLevel);
@@ -386,6 +478,10 @@ private void averageOldCells(const Forest F, OldSolution S, const Leaf L, const 
                     ke += 0.5 * u * u;
                 }
                 if (vi.e >= 0) Esum += m * (ob.data[vi.e][io] + ke);
+                double gm, ge; double[3] gp;
+                cellConserved(ob.data, io, vi, gm, gp, ge);
+                grp.mass += gm; grp.energy += ge;
+                foreach (d; 0 .. 3) grp.mom[d] += gp[d];
                 foreach (v; 0 .. nvars) {
                     if (v == vi.rho) acc[v] += vol * rho;
                     else acc[v] += m * ob.data[v][io];

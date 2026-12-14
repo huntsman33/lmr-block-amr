@@ -43,11 +43,11 @@ The cost is refinement granularity, plus ghost-cell overhead, which grows as blo
 | # | Where (`src/lmr`) | What |
 |---|---|---|
 | H1 | `lua-modules/globalconfig.lua` | Nothing needed. `configOptionsHidden` is a global, so `amr.lua` can register `configOptionsHidden.amr = {enabled=false}` when loaded. Without that, `config.amr = ...` is rejected ("cannot be set in 'config' table"). |
-| H2 | `prepsim.lua` | One line: `if config.amr.enabled then amr.prep(...) end`. It writes `config/amr.json`, checks the block sizes, and writes the base-forest file. |
-| H3 | `init.d` (after the blocks are built) | `amr.initialize()`: read `amr.json` and build the forest over the base blocks. |
-| H4 | `timemarching.d` (top of the loop, **before** `determine_time_step_size()`) | `amr.regrid()` every N steps. It creates and destroys `SFluidBlock`s; updates `globalBlocks`, `localFluidBlocks` and `localFluidBlocksBySize`; and resizes `local_dt_allow`, `local_cfl_max` and the like, which are sized once at loop entry. Doing it before the time-step calculation avoids the Courant jump seen in OpenFOAM (R15). |
-| H5 | `timemarching.d`, snapshot write | `amr.writeForest(tindx)`: the leaf list (ids, levels, parents, ranks) per snapshot. Grids are written per snapshot, as for moving grids. |
-| H6 | `main.d` command table | `commands["amr-..."]`: post-processing aware of changing blocks (`snapshot2vtk` reads a fixed `nFluidBlocks`). |
+| H2 | `prepsim.lua` | One line: `if config.amr.enabled then amr.prep(...) end`. It writes `config/amr.json`, checks the block sizes, and writes the base-forest file. **Not needed so far:** `amr.lua` wraps `buildRuntimeConfigFiles` instead. |
+| H3 | `init.d` (after the blocks are built) | `amr.initialize()`: read `amr.json` and build the forest over the base blocks. **Built in Stage B** in `timemarching.d` (`initTimeMarchingSimulation`), as two calls: `amr_init_thread_pool` right after `initThreadPool`, because the pool must be sized for the refined block count before it is first used, and `amr_initialise` after `orderBlocksBySize`. |
+| H4 | `timemarching.d` (top of the loop, **before** `determine_time_step_size()`) | `amr.regrid()` every N steps (**built in Stage B**, `amr_regrid_at_step_start`). It creates and destroys `SFluidBlock`s; updates `globalBlocks`, `localFluidBlocks` and `localFluidBlocksBySize`; and resizes `local_dt_allow`, `local_cfl_max` and the like, which are sized once at loop entry. Doing it before the time-step calculation avoids the Courant jump seen in OpenFOAM (R15). |
+| H5 | `timemarching.d`, snapshot write | `amr.writeForest(tindx)`: the leaf list (ids, levels, parents, ranks) per snapshot. Grids are written per snapshot, as for moving grids. **Built in Stage B** (`amr_write_snapshot`). |
+| H6 | `main.d` command table | `commands["amr-..."]`: post-processing aware of changing blocks (`snapshot2vtk` reads a fixed `nFluidBlocks`). **Not needed so far:** `lmr-amr snapshot` turns any snapshot into a standalone simulation directory for the usual commands. |
 | H7 | `newtonkrylovsolver.d` (optional) | Regrid between NK phases for steady runs. |
 | H8 | `simcore_gasdynamic_step.d` (only for subcycling) | Let the AMR driver step the levels itself. |
 | H9 | `bc/ghost_cell_effect/ghost_cell.d`, `bc/boundary_flux_effect.d` (built in Stage B) | In the `default:` branch of `make_GCE_from_json` and `make_BFE_from_json`: ask the package for an AMR effect before reporting an unknown type. |
@@ -269,3 +269,51 @@ Step counts are not comparable across lmr builds. The base sphere mesh, which ha
 - Shared memory only, as before: the effects reach other blocks through `globalBlocks`. MPI needs an exchange of the fine and coarse data (Stage C).
 - Free-stream preservation across curved joins is untested. It is not expected to be exact, because the fine faces' normals differ slightly from the coarse face's; conservation does not depend on it.
 - Tangential slopes at the coarse block's edges are zero. Using the neighbour block's cells there would make them second order.
+
+### Step 2: in-loop AMR for transient runs (done, 2026-12-15)
+
+**Built** (`regrid.d`, `adapt.d`, with `forest.d`, `gridinterp.d`, `transfer.d` and `simfiles.d` now compiled into lmr as well):
+- **Hooks** (`patches/0004`, `timemarching.d`):
+  - H3: `amr_init_thread_pool` sizes the thread pool for every CPU, because the block count grows, and `amr_initialise` builds the runtime over the base blocks;
+  - H4: `amr_regrid_at_step_start`, at the top of the step before the time-step size;
+  - H5: `amr_write_snapshot` writes each snapshot's leaf grids and `amr-forest.json`.
+- **Regrid** every `regrid_interval` steps (a multiple of `cfl_count`, so the time step is recomputed on the same step: R15):
+  1. Refresh the ghost cells. Then evaluate the sensor on the live cells, across joins through the ghost cells (comparing each boundary cell with its ghost is cheap; Stage A's search across blocks would be quadratic in the block count).
+  2. Choose the leaves as offline (`chooseLeaves` in `adapt.d`).
+  3. Kept leaves keep their blocks, renumbered. New leaves reuse retired blocks from a pool (every leaf has the same cell count), or get new ones. Grids come from `makeLeafGrid`, solutions from `transferToLeaf`.
+  4. New boundary conditions, built by the core's own `make_BC_from_json`, go on every face of a reused or new block and on every kept face whose neighbouring leaves changed. A kept face with the same neighbours keeps its effects, which refer to blocks and cells, not ids.
+  5. Redo the geometry, ghost geometry, full-face mappings and stencils for the changed blocks. The new coarse-fine effects find their partners at once, while their ids are current.
+  - At step 0 it repeats up to `max_level` times, so features in the initial state reach the finest level.
+- **Conservative transfer:** each group of new cells (a parent's children, or one coarsened cell) now carries exactly the old mass, momentum and total energy. Density is scaled, then velocity and internal energy are shifted. This matters once regrids repeat every few steps; before it, one refinement of the sphere changed its mass by 8.5e-5.
+- **Post-processing:** `lmr-amr snapshot --snapshot=N --out=DIR` writes a standalone simulation directory for one snapshot. `lmrsim/amr/regrid.log` records the block count per regrid; `LMR_AMR_VERBOSE=1` prints a line per regrid with the time per phase.
+
+**Forward step, Mach 3** (`examples/forward-step`; density along the OpenFOAM study's three lines at t = 1–4, against Eilmer's uniform 320):
+
+| Mesh | Cells at end | Cell-steps | Wall | ρ diff |
+|---|---|---|---|---|
+| Uniform 80 | 16,128 | 4.3e7 | 46 s | 3.09% |
+| Uniform 160 | 64,512 | 3.5e8 | 234 s | 1.55% |
+| AMR 40 + 2 levels (finest 160) | 25,920 | 1.4e8 | 162 s | 1.77% |
+
+AMR is nearly as accurate as uniform 160, with 2.4× fewer cell-steps and 1.45× less wall time. Regridding takes 10% of the run. OpenFOAM's cell-based AMR lost to its uniform meshes on this flow (1.4× the cell-steps of uniform 160, 2.8× slower); block AMR refines in the plane only, and no cells repeat through the depth.
+
+**Regression** (step 3 of the plan): the sphere (−0.00%, 0.2172 R) and the wedge (every printed digit) are unchanged on the final build.
+
+**Bugs found on the way:**
+- Block ids written into JSON as `size_t` are unsigned in `std.json`, and the core's `getJSONint` silently returns its default (−1) for them. All ids are now written as `long`.
+- `OldSolution.find` cached its last hit in a shared field and read it three times. Under the parallel transfer, a cell could then take data from another root's block at the same index coordinates, which seeded spurious refinement across the free stream. It now reads the cache once.
+
+**Cost of a regrid** (about 350 blocks): about 30 ms on average (15.5 s over the forward step's 529 regrids). A typical one:
+- sensor and leaf choice 5 ms;
+- transfer 4 ms;
+- boundary conditions 7 ms;
+- geometry, exchange set-up and stencils 4 ms.
+
+Building new blocks costs about 3 ms each (allocation), which is why retired blocks are reused.
+
+**Open:**
+- Restart from an adapted snapshot: `lmr run` refuses it. It needs H3 to rebuild the snapshot's block layout from `amr-forest.json`.
+- Not supported in the loop: history cells, loads, solid blocks, moving grids, user-defined source terms.
+- MPI (Stage C). Steady NK runs still adapt offline (H7, Stage D).
+- The base blocks are tiled into leaves at step 0. The snapshot 0000 written by prep keeps the base layout.
+- Away from the regrids, the 8×8 leaves cost about 1.5× more per cell-step than 32×32 blocks (1.02 against 0.68 µs), mostly in their ghost cells.

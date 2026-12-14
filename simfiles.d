@@ -152,7 +152,28 @@ JSONValue readJSON(string fname) { return parseJSON(readText(fname)); }
 void writeJSON(string fname, JSONValue v) { std.file.write(fname, v.toPrettyString() ~ "\n"); }
 
 /// std.json values share their object storage when copied; this gives an independent copy.
-JSONValue deepCopy(const JSONValue v) { return parseJSON(v.toString()); }
+/// A copy of v that shares nothing with it (objects and arrays copied all the way down).
+JSONValue deepCopy(const JSONValue v)
+{
+    final switch (v.type) {
+    case JSONType.object:
+        JSONValue[string] o;
+        foreach (k, x; v.object) o[k] = deepCopy(x);
+        return JSONValue(o);
+    case JSONType.array:
+        JSONValue[] a;
+        a.length = v.array.length;
+        foreach (i, x; v.array) a[i] = deepCopy(x);
+        return JSONValue(a);
+    case JSONType.string: return JSONValue(v.str);
+    case JSONType.integer: return JSONValue(v.integer);
+    case JSONType.uinteger: return JSONValue(v.uinteger);
+    case JSONType.float_: return JSONValue(v.floating);
+    case JSONType.true_: return JSONValue(true);
+    case JSONType.false_: return JSONValue(false);
+    case JSONType.null_: return JSONValue(null);
+    }
+}
 
 /// Lines of blocks.list: "indx type label ncells".
 void writeBlocksList(string fname, string[] labels, size_t[] ncells)

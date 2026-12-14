@@ -1,0 +1,419 @@
+/**
+ * adapt.d: the adaptation core shared by lmr-amr (offline) and the lmr runtime
+ * (in-loop regrid): parameters, the choice of the new leaf set, child grids,
+ * and the boundary conditions of leaf faces. Builds on geom, nm and the forest
+ * and transfer modules only, so it compiles into both programs.
+ */
+
+module lmr.amr.adapt;
+
+import std.algorithm;
+import std.array;
+import std.conv;
+import std.format;
+import std.json;
+import std.math;
+import std.stdio;
+import std.string;
+
+import geom;
+import nm.number;
+
+import lmr.amr.forest;
+import lmr.amr.gridinterp;
+import lmr.amr.simfiles;
+import lmr.amr.transfer;
+
+struct AmrParams {
+    int maxLevel = 2;
+    int[3] blockSize = [16, 16, 16];
+    string sensor = "pressure_jump";
+    double fRefine = 0.1;
+    double fCoarsen = 0.05;
+    int bufferBlocks = 1;
+    string[] protectPatches;
+    long maxBlocks = 100_000;
+    int gridOrder = 3;
+    string transfer = "linear";
+    string joins = "conservative";
+    int regridInterval = 10; // steps between in-loop regrids (transient runs); 0: none
+
+    void updateFromJSON(JSONValue j)
+    {
+        if ("max_level" in j) maxLevel = to!int(j["max_level"].integer);
+        if ("block_size" in j) {
+            auto a = j["block_size"].array;
+            foreach (d; 0 .. min(3, a.length)) blockSize[d] = to!int(a[d].integer);
+        }
+        if ("sensor" in j) sensor = j["sensor"].str;
+        if ("f_refine" in j) fRefine = jsonDouble(j["f_refine"]);
+        if ("f_coarsen" in j) fCoarsen = jsonDouble(j["f_coarsen"]);
+        if ("buffer_blocks" in j) bufferBlocks = to!int(j["buffer_blocks"].integer);
+        if ("protect_patches" in j) protectPatches = j["protect_patches"].array.map!(v => v.str).array;
+        if ("max_blocks" in j) maxBlocks = j["max_blocks"].integer;
+        if ("grid_order" in j) gridOrder = to!int(j["grid_order"].integer);
+        if ("transfer" in j) transfer = j["transfer"].str;
+        if ("joins" in j) joins = j["joins"].str;
+        if ("regrid_interval" in j) regridInterval = to!int(j["regrid_interval"].integer);
+    }
+
+    JSONValue toJSON() const
+    {
+        JSONValue j = parseJSON("{}");
+        j["max_level"] = maxLevel;
+        j["block_size"] = blockSize.dup;
+        j["sensor"] = sensor;
+        j["f_refine"] = fRefine;
+        j["f_coarsen"] = fCoarsen;
+        j["buffer_blocks"] = bufferBlocks;
+        j["protect_patches"] = protectPatches.dup;
+        j["max_blocks"] = maxBlocks;
+        j["grid_order"] = gridOrder;
+        j["transfer"] = transfer;
+        j["joins"] = joins;
+        j["regrid_interval"] = regridInterval;
+        return j;
+    }
+}
+
+double jsonDouble(JSONValue v)
+{
+    if (v.type == JSONType.float_) return v.floating;
+    if (v.type == JSONType.integer) return to!double(v.integer);
+    if (v.type == JSONType.uinteger) return to!double(v.uinteger);
+    throw new Exception("Expected a number in JSON, got " ~ v.toString());
+}
+
+
+bool bcMatchesPatch(JSONValue bc, string pattern)
+{
+    immutable string type = bc["type"].str;
+    immutable string group = ("group" in bc) ? bc["group"].str : "";
+    if (pattern == group || pattern == type) return true;
+    if (pattern == "wall") {
+        return type.startsWith("wall") ||
+            (("is_wall_with_viscous_effects" in bc) && bc["is_wall_with_viscous_effects"].boolean);
+    }
+    return false;
+}
+
+bool leafIsProtected(const Forest F, size_t li, const AmrParams P)
+{
+    if (P.protectPatches.length == 0) return false;
+    auto r = F.roots[F.leaves[li].root];
+    foreach (f; 0 .. 2 * F.dim) {
+        if (!F.faceOnRootBoundary(li, f)) continue;
+        auto bc = r.blockJson["boundary_" ~ face_name[f]];
+        foreach (pat; P.protectPatches) if (bcMatchesPatch(bc, pat)) return true;
+    }
+    return false;
+}
+
+
+void reportLevels(const Forest F)
+{
+    long[] perLevel; perLevel.length = F.maxLevel + 1;
+    foreach (L; F.leaves) ++perLevel[L.level];
+    immutable size_t cpl = F.cellsPerLeaf();
+    long uniform = 0;
+    foreach (r; F.roots) {
+        long c = 1;
+        foreach (d; 0 .. F.dim) c *= r.nc[d];
+        uniform += c << (F.dim * F.maxLevel);
+    }
+    immutable long total = F.leaves.length * cpl;
+    foreach (l, c; perLevel) {
+        // Fraction of the domain's index space at this level.
+        double frac = 0.0;
+        long base = 0;
+        foreach (r; F.roots) { long cc = 1; foreach (d; 0 .. F.dim) cc *= r.nc[d]; base += cc; }
+        frac = cast(double)(c * cpl) / cast(double)(base << (F.dim * l));
+        writefln("    level %d: %5d blocks, %8d cells, %5.1f%% of the domain", l, c, c * cpl, 100.0 * frac);
+    }
+    writefln("    total %d cells; uniform at the finest level would be %d (%.1fx)", total, uniform,
+             cast(double) uniform / total);
+}
+
+StructuredGrid makeLeafGrid(const Forest F, const Leaf L, int order, string label)
+{
+    auto lo = F.leafLo(L);
+    immutable long cs = F.cellSize(L.level);
+    immutable size_t niv = F.bs[0] + 1, njv = F.bs[1] + 1, nkv = (F.dim == 3) ? F.bs[2] + 1 : 1;
+    auto g = new StructuredGrid(niv, njv, nkv, label);
+    auto root = F.roots[L.root];
+    immutable double scale = 1.0 / F.fcuPerBaseCell();
+    foreach (k; 0 .. nkv) {
+        foreach (j; 0 .. njv) {
+            foreach (i; 0 .. niv) {
+                double[3] f = 0.0;
+                f[0] = (lo[0] + cast(long) i * cs) * scale;
+                f[1] = (lo[1] + cast(long) j * cs) * scale;
+                if (F.dim == 3) f[2] = (lo[2] + cast(long) k * cs) * scale;
+                auto p = evalIndexSpace(root.grid, f, order);
+                if (root.snapLevel >= 0 && F.dim == 2) {
+                    auto d = snapCorrection(root.grid, root.edge, root.snapLevel, f[0], f[1], order);
+                    p = Vector3(p.x.re + d.x.re, p.y.re + d.y.re, p.z.re + d.z.re);
+                }
+                g.vertices[g.single_index(i, j, k)] = p;
+            }
+        }
+    }
+    return g;
+}
+
+// --- Boundary conditions for leaf faces ---
+
+struct BCTemplates {
+    JSONValue fullFace;
+    JSONValue mapped;
+}
+
+/// Full-face exchange BC: an existing one from the base if there is one (so any
+/// prep-specific actions are kept), else the form prep writes for 2D/3D inviscid runs.
+BCTemplates findFullFaceTemplate(Root[] roots, int dim)
+{
+    BCTemplates t;
+    bool found = false;
+    foreach (r; roots) {
+        foreach (f; 0 .. 2 * dim) {
+            auto bc = r.blockJson["boundary_" ~ face_name[f]];
+            if (bc["type"].str == "exchange_over_full_face") { t.fullFace = deepCopy(bc); found = true; break; }
+        }
+        if (found) break;
+    }
+    if (!found) {
+        t.fullFace = parseJSON(`{"label": "", "type": "exchange_over_full_face", "group": "",
+            "is_wall_with_viscous_effects": false, "ghost_cell_data_available": true,
+            "convective_flux_computed_in_bc": false, "is_design_surface": false, "num_cntrl_pts": 0,
+            "field_bc": {"name": "unspecified"},
+            "pre_recon_action": [{"type": "full_face_copy", "other_block": -1, "other_face": "none",
+                "orientation": 0, "reorient_vector_quantities": false,
+                "Rmatrix": [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]}],
+            "post_conv_flux_action": [],
+            "pre_spatial_deriv_action_at_bndry_faces": [{"type": "update_thermo_trans_coeffs", "thermo_update": "global"}],
+            "pre_spatial_deriv_action_at_bndry_cells": [],
+            "post_diff_flux_action": []}`);
+    }
+    // As ExchangeBC_MappedCell:new{} writes it (bc.lua), with the mapping found by search.
+    t.mapped = parseJSON(`{"label": "", "type": "exchange_using_mapped_cells", "group": "",
+        "is_wall_with_viscous_effects": false, "ghost_cell_data_available": true,
+        "convective_flux_computed_in_bc": false, "is_design_surface": false, "num_cntrl_pts": 0,
+        "field_bc": {"name": "unspecified"},
+        "pre_recon_action": [{"type": "mapped_cell_copy", "cell_mapping_from_file": false,
+            "filename": "lmrsim/mapped-cells", "symmetric_mapping": false, "transform_position": false,
+            "c0": [0.0, 0.0, 0.0], "n": [0.0, 0.0, 1.0], "alpha": 0.0, "delta": [0.0, 0.0, 0.0],
+            "list_mapped_cells": false, "reorient_vector_quantities": false,
+            "Rmatrix": [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]}],
+        "post_conv_flux_action": [],
+        "pre_spatial_deriv_action_at_bndry_faces": [{"type": "update_thermo_trans_coeffs", "thermo_update": "global"}],
+        "pre_spatial_deriv_action_at_bndry_cells": [],
+        "post_diff_flux_action": []}`);
+    return t;
+}
+
+JSONValue leafFaceBC(const Forest F, size_t b, int f, const BCTemplates t, bool conservative,
+                     ref size_t nFullFace, ref size_t nMapped, ref size_t nPhysical, ref JSONValue[] connections)
+{
+    const L = F.leaves[b];
+    auto root = F.roots[L.root];
+    size_t[] nb;
+    JSONValue rootBC;
+    bool acrossRoots = false;
+    if (F.faceOnRootBoundary(b, f)) {
+        rootBC = root.blockJson["boundary_" ~ face_name[f]];
+        if (rootBC["type"].str != "exchange_over_full_face") {
+            ++nPhysical;
+            return deepCopy(rootBC);
+        }
+        auto gce = rootBC["pre_recon_action"].array[0];
+        if (gce["reorient_vector_quantities"].boolean) {
+            throw new Exception(format("Base block %d face %s rotates vectors (periodic?); not supported in Stage A.",
+                                       root.id, face_name[f]));
+        }
+        immutable int otherRoot = to!int(gce["other_block"].integer);
+        nb = F.faceNeighbours(b, f, otherRoot);
+        acrossRoots = true;
+    } else {
+        nb = F.faceNeighbours(b, f, -1);
+    }
+    if (nb.length == 0) {
+        throw new Exception(format("Leaf %d face %s has no neighbour (block connection without matching vertices?)",
+                                   b, face_name[f]));
+    }
+    immutable size_t nFine = 1 << (F.dim - 1);
+    if (nb.length == 1 && F.leaves[nb[0]].level == L.level) {
+        ++nFullFace;
+        JSONValue bc;
+        string otherFace;
+        int orientation = 0;
+        if (acrossRoots) {
+            bc = deepCopy(rootBC);
+            otherFace = bc["pre_recon_action"].array[0]["other_face"].str;
+            orientation = to!int(bc["pre_recon_action"].array[0]["orientation"].integer);
+        } else {
+            bc = deepCopy(t.fullFace);
+            otherFace = face_name[f ^ 1];
+            auto a = bc["pre_recon_action"].array;
+            a[0]["other_face"] = otherFace;
+            a[0]["orientation"] = 0;
+            a[0]["reorient_vector_quantities"] = false;
+            a[0]["Rmatrix"] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+            bc["pre_recon_action"] = a;
+        }
+        auto a = bc["pre_recon_action"].array;
+        a[0]["other_block"] = cast(long) nb[0];
+        bc["pre_recon_action"] = a;
+        if (b < nb[0]) {
+            JSONValue c = parseJSON("{}");
+            c["idA"] = cast(long) b; c["faceA"] = face_name[f]; c["idB"] = cast(long) nb[0]; c["faceB"] = otherFace;
+            c["orientation"] = orientation;
+            c["reorient_vector_quantities"] = false;
+            c["RmatrixA"] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+            c["RmatrixB"] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+            connections ~= c;
+        }
+        return bc;
+    }
+    bool coarser = (nb.length == 1 && F.leaves[nb[0]].level == L.level - 1);
+    bool finer = (nb.length == nFine) && nb.all!(n => F.leaves[n].level == L.level + 1);
+    if (coarser || finer) {
+        ++nMapped;
+        auto bc = deepCopy(t.mapped);
+        if (!conservative) return bc;
+        // The face of each neighbour that touches this one: the opposite face within a
+        // root, the base connection's other face across roots.
+        immutable string otherFace = acrossRoots ? rootBC["pre_recon_action"].array[0]["other_face"].str
+                                                 : face_name[f ^ 1];
+        JSONValue gce = parseJSON("{}");
+        if (coarser) {
+            gce["type"] = "amr_prolong";
+            gce["other_block"] = cast(long) nb[0];
+            gce["other_face"] = otherFace;
+        } else {
+            JSONValue[] ids, faces;
+            foreach (n; nb) { ids ~= JSONValue(cast(long) n); faces ~= JSONValue(otherFace); }
+            gce["type"] = "amr_restrict";
+            gce["other_blocks"] = ids;
+            gce["other_faces"] = faces;
+            JSONValue bfe = deepCopy(gce);
+            bfe["type"] = "amr_reflux";
+            bc["post_conv_flux_action"] = [bfe];
+            bc["post_diff_flux_action"] = [deepCopy(bfe)];
+        }
+        bc["pre_recon_action"] = [gce];
+        return bc;
+    }
+    throw new Exception(format("Leaf %d (level %d) face %s has an unbalanced neighbour set: %s",
+                               b, L.level, face_name[f], nb.map!(n => F.leaves[n].level).array));
+}
+
+
+/// The new leaf set, and how it was reached.
+struct LeafChoice {
+    Leaf[] leaves;
+    size_t nflagged, nbuffer, nbalance, nprotected, nrefined, ncoarsened;
+}
+
+/**
+ * Choose the new leaf set from the sensor on the old solution: flag leaves
+ * above f_refine (unless protected), grow the flags by buffer rings, enforce
+ * 2:1 balance, then coarsen complete families below f_coarsen where balance
+ * allows. F.leaves is the current leaf set (the level-0 tiling of the roots
+ * before the first adaptation).
+ */
+LeafChoice chooseLeaves(Forest F, OldSolution sol, const AmrParams P)
+{
+    LeafChoice c;
+    immutable size_t n = F.leaves.length;
+    auto smax = new double[](n);
+    size_t[][] nbrs; nbrs.length = n;
+    foreach (i; 0 .. n) {
+        smax[i] = leafSensorMax(F, sol, F.leaves[i]);
+        nbrs[i] = F.allNeighbours(i);
+    }
+    auto prot = new bool[](n);
+    foreach (i; 0 .. n) prot[i] = leafIsProtected(F, i, P);
+    auto target = new int[](n);
+    auto flag = new bool[](n);
+    foreach (i, L; F.leaves) {
+        target[i] = L.level;
+        if (smax[i] > P.fRefine && L.level < P.maxLevel) {
+            if (prot[i]) { ++c.nprotected; continue; }
+            flag[i] = true;
+            ++c.nflagged;
+        }
+    }
+    foreach (ring; 0 .. P.bufferBlocks) {
+        auto grow = flag.dup;
+        foreach (i; 0 .. n) {
+            if (!flag[i]) continue;
+            foreach (nb; nbrs[i]) {
+                if (F.leaves[nb].level < P.maxLevel && !prot[nb] && F.leaves[nb].level <= F.leaves[i].level) grow[nb] = true;
+            }
+        }
+        flag = grow;
+    }
+    c.nbuffer = flag.count(true) - c.nflagged;
+    foreach (i; 0 .. n) if (flag[i]) target[i] = F.leaves[i].level + 1;
+    auto beforeBalance = target.dup;
+    balanceTargets(F, target, nbrs);
+    foreach (i; 0 .. n) if (target[i] != beforeBalance[i]) ++c.nbalance;
+    auto wantCoarsen = new bool[](n);
+    foreach (i; 0 .. n) wantCoarsen[i] = (smax[i] < P.fCoarsen) && (target[i] == F.leaves[i].level);
+    c.ncoarsened = coarsenFamilies(F, target, wantCoarsen, nbrs);
+    foreach (i; 0 .. n) if (target[i] > F.leaves[i].level) ++c.nrefined;
+    c.leaves = applyTargets(F, target);
+    return c;
+}
+
+/// Runtime-config entries ("block_N") for every leaf of NF, in leaf order.
+JSONValue[] leafBlockJsons(const Forest NF, const BCTemplates templates, bool conservative,
+                           ref size_t nFullFace, ref size_t nMapped, ref size_t nPhysical,
+                           ref JSONValue[] connections)
+{
+    JSONValue[] blockJsons;
+    foreach (b; 0 .. NF.leaves.length) {
+        blockJsons ~= leafBlockJson(NF, b, templates, conservative, nFullFace, nMapped, nPhysical, connections);
+    }
+    return blockJsons;
+}
+
+/// The runtime-config entry ("block_N") of leaf b of NF.
+JSONValue leafBlockJson(const Forest NF, size_t b, const BCTemplates templates, bool conservative,
+                        ref size_t nFullFace, ref size_t nMapped, ref size_t nPhysical,
+                        ref JSONValue[] connections)
+{
+    immutable int dim = NF.dim;
+    auto bj = deepCopy(NF.roots[NF.leaves[b].root].blockJson);
+    bj["label"] = format("FluidBlock-%d", b);
+    bj["nic"] = NF.bs[0];
+    bj["njc"] = NF.bs[1];
+    bj["nkc"] = (dim == 3) ? NF.bs[2] : 1;
+    foreach (f; 0 .. 2 * dim) {
+        bj["boundary_" ~ face_name[f]] = leafFaceBC(NF, b, f, templates, conservative,
+                                                    nFullFace, nMapped, nPhysical, connections);
+    }
+    return bj;
+}
+
+/// Attach the curved-boundary data of amr-boundary.json (2D) to the roots it
+/// describes. Returns the number of roots that got some.
+size_t loadSnapData(Root[] roots, JSONValue bj)
+{
+    immutable int level = to!int(bj["level"].integer);
+    size_t nsnap = 0;
+    foreach (gj; bj["grids"].array) {
+        immutable size_t id = to!size_t(gj["id"].integer);
+        if (id >= roots.length) continue;
+        auto r = roots[id];
+        if (gj["niv"].integer != r.grid.niv || gj["njv"].integer != r.grid.njv) {
+            throw new Exception(format("amr-boundary.json grid %d does not match the base grid.", id));
+        }
+        foreach (w, name; ["west", "east", "south", "north"]) {
+            r.edge[w] = gj[name].array.map!(v => Vector3(jsonDouble(v[0]), jsonDouble(v[1]), jsonDouble(v[2]))).array;
+        }
+        r.snapLevel = level;
+        ++nsnap;
+    }
+    return nsnap;
+}

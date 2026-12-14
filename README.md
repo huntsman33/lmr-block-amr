@@ -14,10 +14,14 @@ OpenFOAM AMR study, and an earlier cell-based design.
 
 ## Status: Stage A done; Stage B under way
 
-Stage B step 1, **conservative coarse-fine joins**, is done. Prolongation into
-fine ghost cells, restriction into coarse ghost cells, and refluxing of the
-coarse face fluxes run inside `lmr`, which must be built with `WITH_AMR=1`
-(see Requirements). Next: in-loop regridding (hooks H2–H5).
+Stage B so far, all inside `lmr` built with `WITH_AMR=1` (see Requirements):
+1. **Conservative coarse-fine joins:** prolongation into fine ghost cells,
+   restriction into coarse ghost cells, and refluxing of the coarse face fluxes.
+2. **In-loop AMR for transient runs:** every `regrid_interval` steps, at the top
+   of the step and before the time step is chosen, blocks are refined and
+   coarsened in place (hooks H3–H5). Shared memory only.
+
+Next: re-run the wedge and sphere studies as a regression check, then MPI (Stage C).
 
 Stage A, offline steady adaptation: `lmr-amr adapt` runs between steady Newton–Krylov solves:
 1. converge on the base mesh;
@@ -41,12 +45,14 @@ Validation: [examples/](examples/), with theory comparisons and cost tables.
 | Mach 3, 15° wedge | Base 32 + 2 levels with 8×8 blocks reproduces the uniform 128 mesh against oblique-shock theory, using 2.7× fewer cells and 7.2× fewer cell-steps |
 | Mach 1.5, 20° cone | Passes Taylor–Maccoll at every resolution; fine meshes do not converge below ~2e-3, with or without AMR (open) |
 | Mach 6 sphere (argon) | Base 8 + 2 levels matches uniform 32 at the stagnation point (−0.00% against −0.02%) with conservative joins; Stage A's mapped joins gave −0.40% |
+| Mach 3 forward step, transient (in-loop) | Base 40 + 2 levels: density along the OpenFOAM study's lines within 1.3% of Eilmer's uniform 160, with 2.4× fewer cell-steps and 1.5× less wall time; see [examples/forward-step](examples/forward-step/README.md) |
 
 Limitations:
 - Shared-memory runs only: the coarse-fine joins reach other blocks directly, in the same process.
 - Structured base blocks only.
 - Curved-boundary snapping is 2D only.
-- Adaptation is offline, between steady runs.
+- Steady runs adapt offline, between solves; transient runs adapt in the loop.
+- In-loop runs cannot restart from an adapted snapshot yet, and do not support history cells, loads, solid blocks or moving grids.
 
 These are the subjects of Stages B–E.
 
@@ -67,6 +73,7 @@ These are the subjects of Stages B–E.
   | `0001-mapped-cell-gradient-guard` | `exchange_convective_gradient_phase2` skips least-squares gradients that structured blocks never allocate; without it, second-order runs with `--joins=mapped` segfault |
   | `0002-amr-build-switch` | `make WITH_AMR=1` adds `-version=amr` and the sources in `$(AMR_DIR)/amr_files.mk` (`AMR_DIR` defaults to `src/lmr/amr`) |
   | `0003-amr-bc-factory-hooks` | the boundary-condition factories build the AMR effects named in the config (hook H9) |
+  | `0004-amr-time-loop-hooks` | `timemarching.d`: set up in-loop AMR (H3), regrid at the top of the step (H4), write each snapshot's block layout (H5) |
 
   An `lmr` without `WITH_AMR=1` rejects the conservative joins as an unknown effect type; use `lmr-amr adapt --joins=mapped` with it.
 
@@ -86,7 +93,21 @@ require 'amr'
 config.amr = {enabled=true, max_level=2, block_size={8, 8}, f_refine=0.1, f_coarsen=0.05, buffer_blocks=1}
 ```
 
-Then:
+For a **transient** run, that is all: `lmr run` regrids every `regrid_interval`
+steps (default 10; a multiple of `cfl_count`). Each snapshot keeps its own
+blocks, so post-process through `lmr-amr snapshot`, which writes a standalone
+simulation directory for one snapshot:
+
+```
+lmr prep-grid --job=grid.lua && lmr prep-sim --job=job.lua && lmr run
+lmr-amr snapshot --snapshot=40 --out=t4/lmrsim && cd t4 && lmr snapshot2vtk
+```
+
+`LMR_AMR_VERBOSE=1 lmr run` prints one line per regrid (sensor flags, block
+counts, time per phase); `lmrsim/amr/regrid.log` records the block count at
+every regrid.
+
+For a **steady** run, adapt between solves:
 
 ```
 lmr prep-grid --job=grid.lua && lmr prep-sim --job=job.lua && lmr run
@@ -102,9 +123,10 @@ For steady runs on fine structured meshes, set `config.epsilon_van_albada = 1.0e
 | Path | Contents |
 |---|---|
 | `lmramr.d`, `forest.d`, `gridinterp.d`, `transfer.d`, `simfiles.d` | `lmr-amr` (D) |
-| `coarsefine.d`, `amr_files.mk` | the AMR runtime compiled into `lmr` (`WITH_AMR=1`): conservative coarse-fine joins |
+| `adapt.d` | the adaptation core shared by `lmr-amr` and `lmr`: leaf choice, child grids, leaf boundary conditions |
+| `coarsefine.d`, `regrid.d`, `amr_files.mk` | the AMR runtime compiled into `lmr` (`WITH_AMR=1`): conservative coarse-fine joins, in-loop regrid |
 | `lua/amr.lua` | prep-time module (`config.amr`, curved-boundary data) |
-| `examples/` | wedge, cone and sphere validation studies |
+| `examples/` | wedge, cone and sphere (steady), forward step (transient) validation studies |
 | `amr_test.d` | unit tests (`make test`) |
 | `tests/` | the curved-boundary snapping test |
 | `patches/` | changes needed in the gdtk core |

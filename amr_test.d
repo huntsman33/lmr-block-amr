@@ -1,5 +1,6 @@
 /**
- * amr_test.d: unit tests for the forest and index-space interpolation.
+ * amr_test.d: unit tests for the forest, index-space interpolation, the
+ * conservative transfer correction and the JSON copy.
  * Build and run with `make test` in src/lmr/amr.
  */
 
@@ -14,8 +15,12 @@ import std.stdio;
 import geom;
 import nm.number;
 
+import std.json;
+
 import lmr.amr.gridinterp;
 import lmr.amr.forest;
+import lmr.amr.simfiles : deepCopy;
+import lmr.amr.transfer;
 
 int failures = 0;
 
@@ -139,10 +144,47 @@ void testForest()
     check(nc == 0, "coarsening root-1 children next to level-2 leaves is refused");
 }
 
+void testConserveGroup()
+{
+    writeln("Conservative transfer correction");
+    // Four child cells of unequal volumes, linearly reconstructed (not conservative),
+    // corrected to the parent's mass, momentum and total energy.
+    auto vi = VarIndex(["vol", "rho", "vel.x", "vel.y", "p", "e"]);
+    double[][] data = [[0.9, 1.1, 1.05, 0.95], [1.2, 1.0, 0.8, 1.1], [100.0, 120.0, 90.0, 110.0],
+                       [5.0, -3.0, 2.0, 0.0], [1e5, 1e5, 1e5, 1e5], [2.0e5, 2.5e5, 2.2e5, 1.9e5]];
+    ConsGroup grp;
+    grp.cells = [0, 1, 2, 3];
+    grp.mass = 4.2; grp.mom = [440.0, 7.5, 0.0]; grp.energy = 4.2 * (2.1e5 + 0.5 * (440.0 / 4.2) ^^ 2);
+    check(conserveGroup(data, grp, vi), "correction succeeds with positive e");
+    double m = 0, px = 0, py = 0, E = 0;
+    foreach (c; 0 .. 4) {
+        immutable double mc = data[1][c] * data[0][c];
+        m += mc; px += mc * data[2][c]; py += mc * data[3][c];
+        E += mc * (data[5][c] + 0.5 * (data[2][c] ^^ 2 + data[3][c] ^^ 2));
+    }
+    check(fabs(m - grp.mass) < 1e-12 * grp.mass, format("mass matches (%.3e)", m - grp.mass));
+    check(fabs(px - grp.mom[0]) < 1e-9 && fabs(py - grp.mom[1]) < 1e-9, "momentum matches");
+    check(fabs(E - grp.energy) < 1e-12 * grp.energy, format("total energy matches (%.3e relative)", (E - grp.energy) / grp.energy));
+}
+
+void testDeepCopy()
+{
+    writeln("JSON deep copy");
+    auto a = parseJSON(`{"x": [1, 2.5, "s", true, null, {"y": -3}], "z": {"w": false}}`);
+    auto b = deepCopy(a);
+    check(b.toString() == a.toString(), "copy is equal");
+    b["x"].array[5]["y"] = 7;
+    b["z"]["w"] = true;
+    check(a["x"].array[5]["y"].integer == -3 && a["z"]["w"].type == JSONType.false_, "copy shares nothing");
+    check(b["x"].array[0].type == JSONType.integer, "integers stay signed");
+}
+
 int main()
 {
     testLagrange();
     testForest();
+    testConserveGroup();
+    testDeepCopy();
     if (failures > 0) {
         writefln("%d test(s) failed", failures);
         return 1;

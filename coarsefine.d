@@ -226,6 +226,9 @@ private struct ProlongTarget {
 
 class GhostCellAmrProlong : GhostCellEffect {
 public:
+    /// Find the partner blocks' cells and faces now (otherwise done on first use).
+    void prepare() { if (!ready) build(); }
+
     int coarseId;
     int coarseFace;
 
@@ -470,6 +473,9 @@ void conservativeAverage(ref FlowState dst, FluidFVCell[] cells, int gtl, GasMod
 
 class GhostCellAmrRestrict : GhostCellEffect {
 public:
+    /// Find the partner blocks' cells and faces now (otherwise done on first use).
+    void prepare() { if (!ready) build(); }
+
     int[] fineIds;
     int[] fineFaces;
 
@@ -554,6 +560,9 @@ private:
 
 class BFE_AmrReflux : BoundaryFluxEffect {
 public:
+    /// Find the partner blocks' cells and faces now (otherwise done on first use).
+    void prepare() { if (!ready) build(); }
+
     int[] fineIds;
     int[] fineFaces;
 
