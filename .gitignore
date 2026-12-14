@@ -3,3 +3,8 @@ amr_test
 *.o
 study/
 snap-arc-work/
+# Simulation directories and generated files: never commit these.
+lmrsim/
+lmrsim*/
+*.gas
+vtk/
