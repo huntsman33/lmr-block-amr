@@ -1,4 +1,4 @@
-# amr-block: block-structured AMR for Eilmer 5
+# lmr-block-amr: block-structured AMR for Eilmer 5
 
 Adaptive mesh refinement for [Eilmer 5](https://github.com/gdtk-uq/gdtk) (`lmr`)
 as a **tree of fixed-size structured blocks**, in the style of ForestClaw and
@@ -52,7 +52,7 @@ These are the subjects of Stages B–E.
 - **The core patch in [patches/](patches/)** applied to gdtk, for second-order runs with coarse-fine joins:
 
   ```
-  cd ~/gdtk && git apply /path/to/amr-block/patches/0001-mapped-cell-gradient-guard.diff
+  cd ~/gdtk && git apply /path/to/lmr-block-amr/patches/0001-mapped-cell-gradient-guard.diff
   cd src/lmr && make FLAVOUR=fast install
   ```
 

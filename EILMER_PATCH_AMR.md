@@ -215,10 +215,16 @@ Validation reuses this repo's cases:
 - **Warm starts:** the residual-ratio auto-CFL law keeps CFL low when a run restarts from a good solution that still has to move. The wedge settings (`threshold_relative_residual_for_cfl_growth = 1`, exponent 1) cope; the sg-minimal cone settings do not.
 - **`lmr extract-line -l "SPEC"`** drops a leading minus sign in SPEC; use `--line-list=SPEC`.
 
+### Sphere (Mach 6 argon), added after Stage A
+- With 8 + 2 levels, AMR is **less accurate than the base mesh**: stagnation pressure −0.40% (−1.00% shock-only), against −0.02% to +0.07% for uniform 8, 16 and 32.
+- A level-1 forest with no coarse-fine joins matches uniform 16 exactly, while one with 15 joins is off by 1%. So the first-order, non-conservative mapped-cell joins degrade the solution when they cross the **subsonic** stagnation region; on the supersonic wedge they were harmless.
+- Conservative coarse-fine treatment (§4.3) is therefore required for blunt bodies. It is the first priority for Stage B.
+- Steady starts on blunt bodies need a partial free-stream fill (20% of the free-stream speed). A full fill or still gas fails on the first Newton step.
+
 ### Open issues carried into Stage B
 - **Cone:** NK does not converge at M=16 with or without AMR. The residual is spread along the shock. The Hänel flux, stronger limiter smoothing and extrema clipping did not fix it.
 - **No snapping in 3D**, or for grids that are imported, built from volumes, or split into grid arrays.
-- **Coarse-fine joins:**
+- **Coarse-fine joins (first priority, see the sphere):**
   - prolongation and restriction (§4.3);
   - refluxing;
   - a mapping that works under MPI;

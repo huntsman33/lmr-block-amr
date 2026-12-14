@@ -34,6 +34,11 @@ Restart probes from the stalled state changed little:
 - the Hänel flux halved the residual but did not converge;
 - `epsilon_van_albada = 1e-4` and extrema clipping had no effect.
 
+Starting from free stream does not help either: uniform M=16 from a full
+free-stream fill stalls at 7e-3 after 400 steps, and from a 50% fill at 0.19.
+Freezing a PJ shock detector with first-order reconstruction at the shock also
+leaves it at 2e-3.
+
 This is an open lmr shock-capturing/NK robustness issue for this case, separate
 from the wedge's limiter stall. Note also that AMR cycle 1, at M=8-equivalent
 resolution in 8×8 blocks with a warm start, stalls, while uniform M=8 in 2
