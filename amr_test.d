@@ -21,7 +21,7 @@ import lmr.amr.gridinterp;
 import lmr.amr.forest;
 import lmr.amr.simfiles : deepCopy;
 import lmr.amr.transfer;
-import lmr.amr.adapt : AmrParams, allNeighbourLists, carryNeighbours, leafCost, leafCosts, partitionBlocks;
+import lmr.amr.adapt : AmrParams, chooseLeavesFromSensor, allNeighbourLists, carryNeighbours, leafCost, leafCosts, partitionBlocks;
 
 int failures = 0;
 
@@ -193,6 +193,30 @@ void testConserveGroup()
     check(fabs(E - grp.energy) < 1e-12 * grp.energy, format("total energy matches (%.3e relative)", (E - grp.energy) / grp.energy));
 }
 
+void testFeatureBuffer()
+{
+    writeln("Buffer around a feature already at max_level");
+    // Root 0 leaves (0,0) and (1,0) refined to level 1 (= max_level): two families side by side.
+    auto roots = twoRotatedRoots(4);
+    auto F0 = new Forest(2, 1, [2, 2, 1], roots);
+    F0.setLeaves(F0.levelZeroLeaves());
+    auto t0 = new int[](F0.leaves.length);
+    foreach (i, L; F0.leaves) t0[i] = L.level;
+    t0[*F0.find(Leaf(0, 0, [0, 0, 0]))] = 1;
+    t0[*F0.find(Leaf(0, 0, [1, 0, 0]))] = 1;
+    auto F = new Forest(2, 1, [2, 2, 1], roots);
+    F.setLeaves(applyTargets(F0, t0));
+    // A feature in the first family's child next to the second family; nothing anywhere else.
+    auto smax = new double[](F.leaves.length);
+    smax[] = 0.0;
+    smax[*F.find(Leaf(0, 1, [1, 0, 0]))] = 0.5;
+    AmrParams P;
+    P.maxLevel = 1;
+    auto c = chooseLeavesFromSensor(F, smax, P);
+    bool secondKept = c.leaves.canFind(Leaf(0, 1, [2, 0, 0]));
+    check(secondKept, format("the neighbouring family stays refined (leaves %d -> %d)", F.leaves.length, c.leaves.length));
+}
+
 void testPartition()
 {
     writeln("MPI partition of blocks");
@@ -224,6 +248,7 @@ int main()
     testConserveGroup();
     testDeepCopy();
     testPartition();
+    testFeatureBuffer();
     if (failures > 0) {
         writefln("%d test(s) failed", failures);
         return 1;

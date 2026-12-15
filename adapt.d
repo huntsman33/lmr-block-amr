@@ -376,23 +376,38 @@ LeafChoice chooseLeavesFromSensor(Forest F, const double[] smax, const AmrParams
     foreach (i; 0 .. n) prot[i] = leafIsProtected(F, i, P);
     auto target = new int[](n);
     auto flag = new bool[](n);
+    // Leaves above f_refine, at any level, are features: those below max_level are refined,
+    // and every one of them is the source of the buffer rings. A feature already at
+    // max_level must still keep its neighbours refined, or they are coarsened (their own
+    // sensor is low), the feature reaches coarser leaves, and the mesh flip-flops.
+    auto source = new bool[](n);
     foreach (i, L; F.leaves) {
         target[i] = L.level;
-        if (smax[i] > P.fRefine && L.level < P.maxLevel) {
+        if (smax[i] <= P.fRefine) continue;
+        source[i] = true;
+        if (L.level < P.maxLevel) {
             if (prot[i]) { ++c.nprotected; continue; }
             flag[i] = true;
             ++c.nflagged;
         }
     }
+    // Buffer rings: a neighbour no finer than its source is refined (below max_level) and
+    // kept from coarsening; it is a source for the next ring.
+    auto keep = source.dup;
     foreach (ring; 0 .. P.bufferBlocks) {
         auto grow = flag.dup;
+        auto next = source.dup;
         foreach (i; 0 .. n) {
-            if (!flag[i]) continue;
+            if (!source[i]) continue;
             foreach (nb; nbrs[i]) {
-                if (F.leaves[nb].level < P.maxLevel && !prot[nb] && F.leaves[nb].level <= F.leaves[i].level) grow[nb] = true;
+                if (F.leaves[nb].level > F.leaves[i].level) continue;
+                keep[nb] = true;
+                next[nb] = true;
+                if (F.leaves[nb].level < P.maxLevel && !prot[nb]) grow[nb] = true;
             }
         }
         flag = grow;
+        source = next;
     }
     c.nbuffer = flag.count(true) - c.nflagged;
     foreach (i; 0 .. n) if (flag[i]) target[i] = F.leaves[i].level + 1;
@@ -400,7 +415,7 @@ LeafChoice chooseLeavesFromSensor(Forest F, const double[] smax, const AmrParams
     balanceTargets(F, target, nbrs);
     foreach (i; 0 .. n) if (target[i] != beforeBalance[i]) ++c.nbalance;
     auto wantCoarsen = new bool[](n);
-    foreach (i; 0 .. n) wantCoarsen[i] = (smax[i] < P.fCoarsen) && (target[i] == F.leaves[i].level);
+    foreach (i; 0 .. n) wantCoarsen[i] = (smax[i] < P.fCoarsen) && (target[i] == F.leaves[i].level) && !keep[i];
     c.ncoarsened = coarsenFamilies(F, target, wantCoarsen, nbrs);
     foreach (i; 0 .. n) if (target[i] > F.leaves[i].level) ++c.nrefined;
     c.leaves = applyTargets(F, target);

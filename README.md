@@ -65,7 +65,8 @@ Validation: [examples/](examples/), with theory comparisons and cost tables.
 | Mach 3, 15° wedge | Base 32 + 2 levels with 8×8 blocks reproduces the uniform 128 mesh against oblique-shock theory, using 2.7× fewer cells and 7.2× fewer cell-steps |
 | Mach 1.5, 20° cone | Passes Taylor–Maccoll at every resolution; fine meshes do not converge below ~2e-3, with or without AMR (open) |
 | Mach 6 sphere (argon) | Base 8 + 2 levels matches uniform 32 at the stagnation point (−0.00% against −0.02%) with conservative joins; Stage A's mapped joins gave −0.40% |
-| Mach 3 forward step, transient (in-loop) | Base 40 + 2 levels: density along the OpenFOAM study's lines within 1.3% of Eilmer's uniform 160, with 2.4× fewer cell-steps and 1.5× less wall time; see [examples/forward-step](examples/forward-step/README.md) |
+| Mach 3 forward step, transient (in-loop) | Base 40 + 2 levels: density along the OpenFOAM study's lines nearly as close to Eilmer's uniform 320 as uniform 160 (1.74% against 1.55%), with 1.8× fewer cell-steps and 1.5× less wall time; see [examples/forward-step](examples/forward-step/README.md) |
+| Sedov blast, 3D, transient (in-loop) | Base 32 + 1 level reproduces uniform 64 with 4.8× fewer cell-steps and 3.4× less wall time; 2 levels under study; see [examples/sedov](examples/sedov/README.md) |
 
 Limitations:
 - Under MPI, coarse-fine joins need a steady (Newton–Krylov) run or a transient
@@ -195,7 +196,7 @@ For steady runs on fine structured meshes, set `config.epsilon_van_albada = 1.0e
 | `adapt.d` | the adaptation core shared by `lmr-amr` and `lmr`: leaf choice, child grids, leaf boundary conditions |
 | `coarsefine.d`, `halo.d`, `regrid.d`, `post.d`, `amr_files.mk` | the AMR runtime compiled into `lmr` (`WITH_AMR=1`): conservative coarse-fine joins, their MPI halo, in-loop regrid and restart, and post-processing of adapted snapshots |
 | `lua/amr.lua` | prep-time module (`config.amr`, curved-boundary data) |
-| `examples/` | wedge, cone and sphere (steady), forward step (transient) validation studies |
+| `examples/` | wedge, cone and sphere (steady), forward step and Sedov blast (transient) validation studies |
 | `amr_test.d` | unit tests (`make test`) |
 | `tests/` | the curved-boundary snapping test |
 | `patches/` | changes needed in the gdtk core |
