@@ -12,7 +12,7 @@ every 10 steps (`regrid_interval`), before the time step is chosen. The sensor
 is the pressure jump, refining above 0.1 and coarsening below 0.05, with one
 buffer ring.
 
-![Density at t = 4 on the adapted mesh (405 blocks, 25,920 cells)](amr-t4.png)
+![Density at t = 4 on the adapted mesh (618 blocks, 39,552 cells)](amr-t4.png)
 
 ```
 ./run-study.sh all                 # uniform 40, 80, 160, then AMR (study/ by default; STUDY overrides)
@@ -42,16 +42,17 @@ Shared memory, 20 threads, one run at a time.
 | Uniform 40 | 4,032 | 1,322 | 5.3e6 | 7 s | 0.2830 | 5.43% | 3.99% |
 | Uniform 80 | 16,128 | 2,658 | 4.3e7 | 46 s | 0.2862 | 3.09% | 2.26% |
 | Uniform 160 | 64,512 | 5,359 | 3.5e8 | 234 s | 0.2861 | 1.55% | 2.03% |
-| **AMR 40 + 2 levels** | **25,920 (34,752)** | 5,281 | **1.4e8** | **162 s** | 0.2866 | **1.77%** | **1.25%** |
+| **AMR 40 + 2 levels** | **39,552 (43,584)** | 5,288 | **1.9e8** | **160 s** | 0.2865 | **1.74%** | **1.47%** |
 | Uniform 320 | 258,048 | 10,847 | 2.8e9 | 1,689 s | 0.2871 | ref | 2.10% |
 
 - **Accuracy:** AMR, whose finest level is 160 per unit, is nearly as accurate
-  as uniform 160 (1.77% against 1.55%). Against OpenFOAM's uniform 160, it is
+  as uniform 160 (1.74% against 1.55%). Against OpenFOAM's uniform 160, it is
   closer than Eilmer's own uniform 160.
-- **Cost:** AMR needs 2.4× fewer cell-steps than uniform 160 and 1.45× less wall time.
+- **Cost:** AMR needs 1.8× fewer cell-steps than uniform 160 and 1.46× less wall time.
   - It takes as many time steps, because the finest cells set the global step.
-  - Per cell-step it costs 1.13 µs, against 0.68 µs for uniform 160. Regridding takes 15.5 s (529 regrids, 10%). The rest, 1.02 µs per cell-step, is 1.5× uniform 160's: the overhead of 8×8 blocks (their ghost cells) and the GC.
-- **Refined region at t = 4:** 27% of the domain at level 2 and 44% at level 1.
+  - Per cell-step it costs 0.85 µs, against 0.68 µs for uniform 160. Regridding takes 6.3 s (529 regrids, 4%). The rest, 0.81 µs per cell-step, is 1.2× uniform 160's: the overhead of 8×8 blocks (their ghost cells) and the GC.
+- **Refined region at t = 4:** 52% of the domain at level 2 and 34% at level 1.
+- **Before the feature-buffer fix** (Stage D2), blocks next to a feature already at the finest level could coarsen, so the mesh flip-flopped: 25,920 cells at the end, 1.4e8 cell-steps, 162 s and 1.77%. The fix keeps those blocks, which costs 1.3× the cell-steps for the same accuracy and wall time (regrids change less, so they are cheaper).
 - **The opposite of OpenFOAM:** on the same flow, OpenFOAM's cell-based AMR
   (`amr2`, 1.73% against its own uniform 320) used 1.4× the cell-steps of its
   uniform 160 and ran 2.8× slower. Its 2D refinement splits cells through the

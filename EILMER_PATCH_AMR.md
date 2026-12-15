@@ -434,3 +434,26 @@ Both give the offline results to every printed digit: the wedge β 32.196° (−
 - **Restart:** a wedge run stopped mid-way through the last cycle (step 150) restarts and converges at step 207 (continuous: 209); one stopped before the second cycle (step 100) restarts, converges, adapts at step 133 as the continuous run did, and finishes. Both give the same result.
 - **Early regrids:** `steady_drop` = 1e-3 or 1e-5 regrids before full convergence, with the same meshes and result in 202 steps instead of 209: Newton–Krylov converges quadratically, so little is saved.
 - **MPI** (wedge split into 8 base blocks, `WEDGE_SPLIT=2`): shared memory, 2 and 4 ranks give the same meshes and the same result to every printed digit, in 212, 209 and 211 steps (GMRES sums its dot products across ranks, so the runs are not bit-identical), in 84, 44 and 28 s: Newton–Krylov runs on one thread in shared memory, so MPI is its only parallelism. The boundary mass balance stays at round-off (4e-11, 3e-10, 9e-12).
+
+### D2: the 3D Sedov blast (done, 2026-12-15)
+
+**Built:** `examples/sedov` (one octant, the OpenFOAM study's case, thresholds and base); see its README for the tables. No new hooks: the transient in-loop path of Stage B runs in 3D unchanged.
+
+**Fix: feature buffers at the finest level** (`chooseLeavesFromSensor` in `adapt.d`, unit test `testFeatureBuffer`). The buffer rings grew only from leaves flagged for refinement, i.e. those below `max_level`. A feature already at the finest level therefore did not protect its neighbours: their own sensor was low, so they coarsened, the feature reached the coarser leaves at the next regrid, they refined again, and so on. In the Sedov smoke test the block count flip-flopped; with the fix it grows steadily (176 → 470 blocks by t = 0.05, with 11 of 36 regrids changing the mesh). Now every leaf above `f_refine`, at any level, is a source of the rings, and leaves within the rings are kept from coarsening.
+- The wedge and the sphere (offline and in the loop) give the same results to every printed digit with the same final meshes; the forward step and the MPI runs are still bit-identical to shared memory (`study/stage-d/bufferfix`).
+- The forward step keeps more fine blocks: 39,552 cells at the end (25,920 before), 1.9e8 cell-steps (1.4e8), the same wall time (160 s against 162 s; regrids change less, so they cost 6.3 s instead of 15.5 s) and the same accuracy (1.74% from uniform 320, against 1.77%). That is 1.8× fewer cell-steps than uniform 160 and 1.46× less wall time.
+
+**Results** (t = 0.5, shared memory):
+
+| Mesh | Cells at end | Cell-steps | Wall | R err | Spread | L1 ρ | Peak ρ |
+|---|---|---|---|---|---|---|---|
+| Uniform 64 | 262,144 | 1.8e8 | 975 s | +1.03% | 1.51% | 21.9% | 4.31 |
+| AMR 32 + 1 level, 4³ leaves | 132,224 | 3.7e7 | 291 s | +0.99% | 1.62% | 22.0% | 4.28 |
+| AMR 32 + 2 levels, 4³ leaves | 541,696 | 1.5e8 | 1,270 s | +0.95% | 2.77% | 24.8% | 4.31 |
+| AMR 32 + 2 levels, 8³ leaves | 950,272 | 4.1e8 | 2,475 s | +0.85% | 3.06% | 23.1% | 4.44 |
+| Uniform 128 | 2,097,152 | 2.5e9 | 8,449 s | +0.83% | 3.12% | 23.4% | 4.47 |
+
+- **One level reproduces uniform 64** (shock radius, roundness, peak, L1 density) with 4.8× fewer cell-steps and 3.4× less wall time. Energy is conserved to round-off in every run.
+- **Leaf size matters in 3D:** 8³ leaves make the refined shell about twice as thick as 4³ leaves (the one-block buffer, and coarsening by whole families), for 2.7× the cell-steps at the same accuracy. 4³ leaves are the default for this case. OpenFOAM's cell-based AMR wraps the shock more tightly still (212k cells for two levels).
+- **Two levels reproduce uniform 128** (shock radius within 0.3% on every ray, spread, L1 density) with 16.5× fewer cell-steps and 6.7× less wall time. On 1/128 cells, with or without AMR, the shock is less round than on 1/64 (spread 3.1% against 1.5%): along the axis, where the two symmetry walls meet, the column of cells against both walls shows wall heating (density low by up to 25% at the same pressure) and the shock runs 2.5% ahead. That is lmr's scheme on finer cells, not AMR.
+- **MPI:** two levels on an 8-block base, 4 ranks against shared memory, to t = 0.15: bit-identical at every snapshot (up to 3,669 blocks), 1.9× faster than 20 threads (157 s against 294 s).
