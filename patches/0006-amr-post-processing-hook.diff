@@ -1,0 +1,54 @@
+diff --git a/src/lmr/flowsolution.d b/src/lmr/flowsolution.d
+index 1f8c1d92..63439595 100644
+--- a/src/lmr/flowsolution.d
++++ b/src/lmr/flowsolution.d
+@@ -88,6 +88,20 @@ public:
+         grid_motion = grid_motion_from_name(jsonData["grid_motion"].str);
+         auto nBlocksOrig = jsonData["nfluidblock"].integer;
+         // -- end initialising from JSONData
++        bool amrLeaves = false;
++        int amrCellsPerBlock = 0;
++        version(amr) {
++            // H6: a snapshot of an in-loop AMR run holds its own leaf blocks (src/lmr/amr/post.d):
++            // read them all, each with its grid from the snapshot and its base block's settings.
++            import lmr.amr.post : amr_snapshot_layout;
++            auto amrLayout = amr_snapshot_layout(snapshot, dir, jsonData);
++            if (amrLayout.adapted) {
++                if (nBlocks == nBlocksOrig) nBlocks = 0; // the caller asked for every (base) block
++                nBlocksOrig = amrLayout.nBlocks;
++                amrLeaves = true;
++                amrCellsPerBlock = amrLayout.cellsPerBlock;
++            }
++        }
+ 
+         // Make a decision about how many blocks to work with.
+         // If the caller supplied a number, use that.
+@@ -110,19 +124,25 @@ public:
+         auto listFileLine = listFile.readln().chomp(); // only comments on the first line
+         //
+         foreach (ib; 0 .. nBlocks) {
+-            listFileLine = listFile.readln().chomp();
+             int ib_chk;
+             string gridTypeName;
+             string label;
+             int ncells;
+-            formattedRead(listFileLine, " %d %s %s %d", &ib_chk, &gridTypeName, &label, &ncells);
++            if (amrLeaves) {
++                ib_chk = to!int(ib);
++                gridTypeName = "structured_grid";
++                ncells = amrCellsPerBlock;
++            } else {
++                listFileLine = listFile.readln().chomp();
++                formattedRead(listFileLine, " %d %s %s %d", &ib_chk, &gridTypeName, &label, &ncells);
++            }
+             if (ib != ib_chk) {
+                 string msg = format("Reading %s file ib=%d ib_chk=%d", blkListFile, ib, ib_chk);
+                 throw new FlowSolverException(msg);
+             }
+             auto gridType = gridTypeFromName(gridTypeName);
+             string gName;
+-            if (grid_motion != GridMotion.none) {
++            if (grid_motion != GridMotion.none || amrLeaves) {
+                 gName = gridFilename(snapshot, to!int(ib));
+             }
+             else {

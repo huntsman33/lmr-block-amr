@@ -64,9 +64,11 @@ region), so it is not a useful measure here.
 
 ## Notes
 
-- **Post-processing:** each snapshot has its own blocks.
-  `lmr-amr snapshot --snapshot=N --out=DIR/lmrsim` writes a standalone
-  simulation directory for the usual `lmr` commands.
+- **Post-processing:** each snapshot has its own blocks. From the case
+  directory, `lmr snapshot2vtk -a` (lmr built `WITH_AMR=1`) or `lmr-amr vtk`
+  writes a ParaView time series in which the mesh changes from frame to frame;
+  `lmr-amr vtk` adds each block's AMR `level`. The figure above is snapshot 40,
+  drawn with *Surface With Edges* and coloured by cell `rho`.
   `lmrsim/amr/regrid.log` records the block count at every regrid.
 - **`LMR_AMR_VERBOSE=1 lmr run`** prints one line per regrid: flags, buffer,
   balance, refined and coarsened blocks, and the time in each phase.

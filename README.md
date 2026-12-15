@@ -87,6 +87,7 @@ These are the subjects of Stages B–E.
   | `0003-amr-bc-factory-hooks` | the boundary-condition factories build the AMR effects named in the config (hook H9) |
   | `0004-amr-time-loop-hooks` | `timemarching.d`: set up in-loop AMR and restore an adapted snapshot on restart (H3), regrid at the top of the step (H4), write each snapshot's block layout (H5) |
   | `0005-amr-mpi-hooks` | under MPI: refresh the proxies of remote coarse-fine partners after each ghost-cell exchange (H10, `simcore_exchange.d`), and reflux once the remote fine fluxes are in (H11, explicit fixed-grid step) |
+  | `0006-amr-post-processing-hook` | `FlowSolution` (`flowsolution.d`) reads an adapted snapshot with its own blocks, so `snapshot2vtk`, `extract-line`, `probe-flow` and the rest work on in-loop runs (H6) |
 
   An `lmr` without `WITH_AMR=1` rejects the conservative joins as an unknown effect type; use `lmr-amr adapt --joins=mapped` with it.
 
@@ -108,13 +109,23 @@ config.amr = {enabled=true, max_level=2, block_size={8, 8}, f_refine=0.1, f_coar
 
 For a **transient** run, that is all: `lmr run` regrids every `regrid_interval`
 steps (default 10; a multiple of `cfl_count`). Each snapshot keeps its own
-blocks, so post-process through `lmr-amr snapshot`, which writes a standalone
-simulation directory for one snapshot:
+blocks. `lmr` built with `WITH_AMR=1` reads every snapshot with its own blocks
+(hook H6), so the usual commands work on the run directly: `lmr snapshot2vtk -a`
+gives a ParaView time series in which the mesh changes from frame to frame, and
+`extract-line`, `probe-flow`, `slice-flow` and `compute-norms` read adapted
+snapshots too. Run them from the case directory (the one holding `lmrsim/`).
 
 ```
 lmr prep-grid --job=grid.lua && lmr prep-sim --job=job.lua && lmr run
-lmr-amr snapshot --snapshot=40 --out=t4/lmrsim && cd t4 && lmr snapshot2vtk
+lmr snapshot2vtk -a                  # lmrsim/vtk/fluid.pvd: every snapshot, each with its own blocks
+lmr-amr vtk                          # or: lmrsim/vtk-amr/amr.pvd, from lmr-amr alone, with each block's level
+lmr-amr snapshot --snapshot=40 --out=t4/lmrsim   # one snapshot as a standalone simulation directory
 ```
+
+`lmr-amr vtk` needs no AMR build of `lmr`: it writes each block as a VTK
+structured grid with the fluid variables, the block's AMR level and its id
+(colour by `level` to see the mesh), and one `amr.pvd` over all the snapshots
+(`--snapshots=all|last|N,M,...`).
 
 `LMR_AMR_VERBOSE=1 lmr run` prints one line per regrid (sensor flags, block
 counts, time per phase); `lmrsim/amr/regrid.log` records the block count at
@@ -157,7 +168,7 @@ For steady runs on fine structured meshes, set `config.epsilon_van_albada = 1.0e
 |---|---|
 | `lmramr.d`, `forest.d`, `gridinterp.d`, `transfer.d`, `simfiles.d` | `lmr-amr` (D) |
 | `adapt.d` | the adaptation core shared by `lmr-amr` and `lmr`: leaf choice, child grids, leaf boundary conditions |
-| `coarsefine.d`, `halo.d`, `regrid.d`, `amr_files.mk` | the AMR runtime compiled into `lmr` (`WITH_AMR=1`): conservative coarse-fine joins, their MPI halo, in-loop regrid and restart |
+| `coarsefine.d`, `halo.d`, `regrid.d`, `post.d`, `amr_files.mk` | the AMR runtime compiled into `lmr` (`WITH_AMR=1`): conservative coarse-fine joins, their MPI halo, in-loop regrid and restart, and post-processing of adapted snapshots |
 | `lua/amr.lua` | prep-time module (`config.amr`, curved-boundary data) |
 | `examples/` | wedge, cone and sphere (steady), forward step (transient) validation studies |
 | `amr_test.d` | unit tests (`make test`) |

@@ -49,6 +49,13 @@ Usage:
   lmr-amr adapt [options]
   lmr-amr info  [--sim-dir=lmrsim]
   lmr-amr snapshot --snapshot=N --out=DIR [--sim-dir=lmrsim] [--ranks=N] [--force]
+  lmr-amr vtk [--sim-dir=lmrsim] [--out=lmrsim/vtk-amr] [--snapshots=all|last|N,M,...] [--force]
+
+vtk writes the snapshots of a run with in-loop AMR as VTK files, each with its
+own blocks (cell data: the fluid variables, plus each block's AMR level and id),
+and one ParaView time series over them all (amr.pvd): the mesh changes from
+frame to frame. lmr built WITH_AMR=1 also reads such snapshots in its own
+post-processing commands (lmr snapshot2vtk -a gives the same series).
 
 snapshot turns snapshot N of a run with in-loop AMR (each snapshot has its own
 blocks) into a standalone simulation directory whose snapshot 0000 is that
@@ -93,6 +100,7 @@ int main(string[] args)
         case "adapt": return adaptCommand(args[1 .. $]);
         case "info": return infoCommand(args[1 .. $]);
         case "snapshot": return snapshotCommand(args[1 .. $]);
+        case "vtk": return vtkCommand(args[1 .. $]);
         default:
             stderr.writefln("lmr-amr: unknown command '%s'\n", args[1]);
             stderr.write(usage);
@@ -703,5 +711,148 @@ int snapshotCommand(string[] args)
     writefln("lmr-amr snapshot: %s snapshot %d (t = %g, step %d): %d blocks; wrote %s", simDir, snapshot,
              jsonDouble(fj["time"]), fj["step"].integer, leaves.length, outDir);
     reportLevels(F);
+    return 0;
+}
+
+// ---------------------------------------------------------------------------
+
+/// Simulation times by snapshot, from snapshots/snapshot-times-metadata (empty if there is none).
+double[int] readSnapshotTimes(string simDir)
+{
+    double[int] times;
+    auto fname = buildPath(simDir, "snapshots", "snapshot-times-metadata");
+    if (!exists(fname)) return times;
+    int current = -1;
+    foreach (line; readText(fname).splitLines()) {
+        auto s = line.strip();
+        if (s.startsWith("'") && s.endsWith("':")) {
+            current = to!int(s[1 .. $ - 2]);
+        } else if (current >= 0 && s.startsWith("time:")) {
+            times[current] = to!double(s["time:".length .. $].strip());
+        }
+    }
+    return times;
+}
+
+/**
+ * One structured block as a VTK XML StructuredGrid file, with raw binary
+ * appended data: every fluid variable as cell data, plus the block's AMR level
+ * and id (constant over the block).
+ */
+void writeVTS(string fname, StructuredGrid g, const string[] vars, const double[][] data, int level, int blockId)
+{
+    immutable size_t ni = g.niv - 1, nj = g.njv - 1, nk = (g.nkv > 1) ? g.nkv - 1 : 0;
+    immutable size_t ncells = max(ni, 1) * max(nj, 1) * max(nk, 1);
+    immutable size_t npts = g.niv * g.njv * g.nkv;
+    auto head = appender!string();
+    auto blob = appender!(ubyte[])();
+    void addArray(string type, string name, int ncomp, const(ubyte)[] bytes)
+    {
+        formattedWrite(head, `<DataArray type="%s" Name="%s" NumberOfComponents="%d" format="appended" offset="%d"/>` ~ "\n",
+                       type, name, ncomp, blob.data.length);
+        ulong nbytes = bytes.length;
+        blob.put((cast(ubyte*) &nbytes)[0 .. 8]);
+        blob.put(bytes);
+    }
+    string extent = format("0 %d 0 %d 0 %d", ni, nj, nk);
+    head.put(`<?xml version="1.0"?>` ~ "\n");
+    head.put(`<VTKFile type="StructuredGrid" version="1.0" byte_order="LittleEndian" header_type="UInt64">` ~ "\n");
+    formattedWrite(head, `<StructuredGrid WholeExtent="%s">` ~ "\n" ~ `<Piece Extent="%s">` ~ "\n", extent, extent);
+    head.put("<CellData>\n");
+    foreach (v, name; vars) {
+        if (name == "pos.x" || name == "pos.y" || name == "pos.z") continue;
+        addArray("Float64", name, 1, cast(const(ubyte)[]) data[v][0 .. ncells]);
+    }
+    auto lev = new int[](ncells); lev[] = level;
+    auto bid = new int[](ncells); bid[] = blockId;
+    addArray("Int32", "level", 1, cast(const(ubyte)[]) lev);
+    addArray("Int32", "block", 1, cast(const(ubyte)[]) bid);
+    head.put("</CellData>\n<Points>\n");
+    auto pts = new double[](3 * npts);
+    foreach (p, vtx; g.vertices) { pts[3 * p] = vtx.x.re; pts[3 * p + 1] = vtx.y.re; pts[3 * p + 2] = vtx.z.re; }
+    addArray("Float64", "Points", 3, cast(const(ubyte)[]) pts);
+    head.put("</Points>\n</Piece>\n</StructuredGrid>\n<AppendedData encoding=\"raw\">\n_");
+    auto f = File(fname, "wb");
+    f.rawWrite(head.data);
+    f.rawWrite(blob.data);
+    f.rawWrite("\n</AppendedData>\n</VTKFile>\n");
+    f.close();
+}
+
+/**
+ * lmr-amr vtk: every snapshot (or the ones asked for) as VTK files, each with
+ * its own block layout, and one ParaView time series (amr.pvd) over them all.
+ */
+int vtkCommand(string[] args)
+{
+    string simDir = "lmrsim", outDir;
+    string which = "all";
+    bool force = false;
+    getopt(args, "sim-dir", &simDir, "out", &outDir, "snapshots", &which, "force", &force);
+    if (outDir.length == 0) outDir = buildPath(simDir, "vtk-amr");
+    auto S = readSimulation(simDir, false);
+    auto vars = readFluidVariables(S.dir);
+    auto avail = snapshotIndices(S.dir);
+    if (avail.length == 0) throw new Exception("no snapshots in " ~ simDir);
+    int[] snaps;
+    if (which == "all") snaps = avail;
+    else if (which == "last") snaps = [avail[$ - 1]];
+    else snaps = which.split(",").map!(t => to!int(t.strip())).array;
+    if (exists(outDir)) {
+        if (!force && !exists(buildPath(outDir, "amr.pvd"))) {
+            throw new Exception(outDir ~ " exists and is not an lmr-amr vtk output; use --force to replace it.");
+        }
+        rmdirRecurse(outDir);
+    }
+    mkdirRecurse(outDir);
+    auto times = readSnapshotTimes(S.dir);
+    auto pvd = appender!string();
+    pvd.put(`<?xml version="1.0"?>` ~ "\n" ~ `<VTKFile type="Collection" version="0.1" byte_order="LittleEndian">` ~ "\n<Collection>\n");
+    size_t nfiles = 0;
+    foreach (n; snaps) {
+        if (!avail.canFind(n)) throw new Exception(format("snapshot %d is not in %s", n, simDir));
+        immutable double t = (n in times) ? times[n] : cast(double) n;
+        // The snapshot's blocks: leaves (with their own grids) or the base blocks.
+        auto fjName = buildPath(snapshotDir(S.dir, n), "amr-forest.json");
+        StructuredGrid[] grids;
+        int[] levels;
+        size_t[] ncells;
+        if (exists(fjName) && readJSON(fjName)["adapted"].boolean) {
+            auto fj = readJSON(fjName);
+            size_t cpl = 1;
+            foreach (v; fj["block_size"].array) cpl *= v.integer;
+            foreach (b, lv; fj["leaves"].array) {
+                grids ~= readStructuredGrid(gridFile(S.dir, n, to!int(b), S.gridFmt), S.gridFmt);
+                levels ~= to!int(lv.array[1].integer);
+                ncells ~= cpl;
+            }
+        } else {
+            foreach (b; 0 .. S.nblocks) {
+                auto bj = S.cfg["block_" ~ to!string(b)];
+                if (bj["grid_type"].str != "structured_grid") {
+                    throw new Exception(format("block %d is unstructured; lmr-amr vtk writes structured blocks only.", b));
+                }
+                auto gname = gridFile(S.dir, 0, b, S.gridFmt);
+                if (!exists(gname)) gname = staticGridFile(S.dir, b, S.gridFmt);
+                grids ~= readStructuredGrid(gname, S.gridFmt);
+                levels ~= 0;
+                ncells ~= bj["nic"].integer * bj["njc"].integer * (S.dim == 3 ? bj["nkc"].integer : 1);
+            }
+        }
+        auto sub = format("s%04d", n);
+        mkdirRecurse(buildPath(outDir, sub));
+        foreach (b, g; grids) {
+            auto data = readFluidFile(fluidFile(S.dir, n, to!int(b), S.fieldFmt), S.fieldFmt, vars.length, ncells[b]);
+            auto rel = buildPath(sub, format("b%04d.vts", b));
+            writeVTS(buildPath(outDir, rel), g, vars, data, levels[b], to!int(b));
+            formattedWrite(pvd, `<DataSet timestep="%.17g" group="" part="%d" file="%s"/>` ~ "\n", t, b, rel);
+            ++nfiles;
+        }
+        writefln("  snapshot %d (t = %g): %d blocks", n, t, grids.length);
+    }
+    pvd.put("</Collection>\n</VTKFile>\n");
+    std.file.write(buildPath(outDir, "amr.pvd"), pvd.data);
+    writefln("lmr-amr vtk: %d snapshots, %d block files; open %s in ParaView", snaps.length, nfiles,
+             buildPath(outDir, "amr.pvd"));
     return 0;
 }
