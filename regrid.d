@@ -23,8 +23,9 @@
  * Block ids stay 0..n-1 in forest order, as the core expects.
  *
  * Snapshots (H5) carry the block layout: each snapshot directory gets the
- * leaf grids and amr-forest.json, and `lmr-amr snapshot` turns any snapshot
- * into a standalone simulation directory for the usual lmr tools.
+ * leaf grids and amr-forest.json. lmr's post-processing reads them through
+ * hook H6 (post.d); `lmr-amr vtk` writes them all as a ParaView time series,
+ * and `lmr-amr snapshot` turns any snapshot into a standalone directory.
  *
  * Restart (`lmr run --snapshot-start=N`) from an adapted snapshot: the core
  * builds the base blocks as usual, from the initial snapshot's grids and (H3c)
