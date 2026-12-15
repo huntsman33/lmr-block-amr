@@ -353,9 +353,9 @@ Building new blocks costs about 3 ms each (allocation), which is why retired blo
 - **Partition:** at every regrid the new leaves are spread over the ranks in forest order (`partitionBlocks`), which keeps neighbours together and needs no communication.
 - **Data:** a new leaf's transfer reads only the old blocks it overlaps (slopes stop at old block edges), so each rank knows exactly which old blocks it needs and which of its own blocks others need. They go point to point. A leaf that only changes rank moves with its conserved quantities `U[0]`, so a move costs no round-off.
 - **Blocks:**
-  - Other ranks' blocks are shells (their size and id, as the core keeps remote blocks), reused across regrids.
-  - Under MPI every face of every local block gets a new boundary condition at each regrid, so all ranks set up their full-face mappings (which exchange messages) together.
-  - Proxies are rebuilt for the new joins, reusing those that stand for the same leaf, and the halo plan is redone.
+  - Other ranks' blocks are shells (their size and id, as the core keeps remote blocks). A leaf that stays on another rank keeps its shell; other shells are reused.
+  - A block kept on its rank gets a new boundary condition only on faces where the leaves across, or their ranks, changed. The rule is symmetric, so both ranks of a join make the same choice and set up their full-face mappings (which exchange messages) together. A kept face keeps its effects, which refer to blocks, shells and proxies that stay with their leaves; its coarse-fine effects only get their partners' new ids, which the halo plan reads.
+  - Proxies are made for the new joins, reusing those that stand for the same leaf, and the halo plan is redone.
 - **Snapshots and restart:** each rank writes its own blocks; the master writes `amr-forest.json`. A restart spreads the snapshot's leaves over the ranks and each rank reads its own.
 - **Base:** the core gives every rank its base blocks from `mpimap`, so the base needs at least as many blocks as ranks. From the first regrid the leaves are spread over all ranks.
 
@@ -375,10 +375,12 @@ Forward step to t = 1 (base 40 in 15 blocks; 504 blocks, 32k cells at the end; 1
 Base 80 to t = 0.5 (900 blocks, 58k cells at the end; 1374 steps): 1 rank 122 s, 4 ranks 48 s, 8 ranks 49 s, 8 threads 47 s. All runs of a set give bit-identical results.
 - **MPI costs the same as threads** at every count.
 - **Both stop gaining beyond 4 workers on this machine,** with or without AMR: uniform 160 without AMR runs 36 s on 1 thread, 16 s on 4 and 13 s on 8.
-- **Regridding does not get faster with more ranks:** about 3.3 s (24 ms per regrid) at base 40 and 7.5 s (52 ms per regrid) at base 80, 13–15% of the run. Every rank makes the global choice and, under MPI, rebuilds every face of its blocks.
+- **Regridding does not get faster with more ranks:** about 3.3 s (24 ms per regrid) at base 40 and 7.5 s (52 ms per regrid) at base 80, 13–15% of the run, when every face of every block was rebuilt under MPI. Every rank makes the global choice.
+- **Rebuilding only the changed faces** (as in shared memory) cuts the regrid under MPI by about a fifth: base 40, 3.4 → 2.6 s on 4 ranks (rank 0: 20 → 16 ms per regrid; boundaries 4.7 → 2.5 ms, geometry 1.6 → 0.6 ms); base 80, 7.6 → 6.2 s on 4 ranks and 7.3 → 6.1 s on 8. Wall times are unchanged within noise. The results stay bit-identical to shared memory, and the 4-rank restart is unchanged.
+- **What is left per regrid** (base 40, rank 0, 16 ms): the sensor with its ghost-cell exchange and the global leaf choice 6.3 ms; full-face set-up 2.9 ms and ghost geometry 1.9 ms (both exchange messages, so they include waiting for other ranks); boundaries 2.5 ms; stencils 1.7 ms.
 
 **Open:**
-- Regrid cost under MPI: rebuild only the faces whose neighbours or ranks changed; make the leaf choice cheaper for large forests.
+- Regrid cost under MPI: the leaf choice (whole forest on every rank) and the ghost-geometry exchange, which covers every join.
 - The partition counts blocks only; it ignores join costs and how much moves.
 - Restart on a different number of ranks needs a base `mpimap` for that count.
 - Coarse-fine joins under MPI with steady NK (Stage D, with H7 and the reflux in the NK residual) or with STS and implicit updates.
