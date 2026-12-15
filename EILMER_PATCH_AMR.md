@@ -48,11 +48,11 @@ The cost is refinement granularity, plus ghost-cell overhead, which grows as blo
 | H4 | `timemarching.d` (top of the loop, **before** `determine_time_step_size()`) | `amr.regrid()` every N steps (**built in Stage B**, `amr_regrid_at_step_start`). It creates and destroys `SFluidBlock`s; updates `globalBlocks`, `localFluidBlocks` and `localFluidBlocksBySize`; and resizes `local_dt_allow`, `local_cfl_max` and the like, which are sized once at loop entry. Doing it before the time-step calculation avoids the Courant jump seen in OpenFOAM (R15). |
 | H5 | `timemarching.d`, snapshot write | `amr.writeForest(tindx)`: the leaf list (ids, levels, parents, ranks) per snapshot. Grids are written per snapshot, as for moving grids. **Built in Stage B** (`amr_write_snapshot`). |
 | H6 | `flowsolution.d` (`FlowSolution`; built in Stage C, `patches/0006`) | `amr_snapshot_layout` (`post.d`): an adapted snapshot is read with its own leaves (their number, their grids in the snapshot, each a structured block of `block_size` cells with its base block's settings). `FlowSolution` serves `snapshot2vtk`, `extract-line`, `probe-flow`, `slice-flow`, `compute-norms` and Lua, so all of them work on in-loop runs. The first plan was a command-table entry in `main.d`; until this hook, `lmr-amr snapshot` stood in. |
-| H7 | `newtonkrylovsolver.d` (optional) | Regrid between NK phases for steady runs. |
+| H7 | `newtonkrylovsolver.d` (built in Stage D, `patches/0008`) | Steady in-loop AMR. At the top of a step, `amr_nk_regrid_if_due` regrids when a cycle is due; the solver then gives new blocks their GMRES workspace, sets up the preconditioner again and starts the new mesh as a fresh run would (residual, reference residuals, CFL). At the stopping checks, `amr_nk_converged` turns convergence into a regrid while cycles remain. The same patch puts H3/H3c in the NK start-up, H5 and a whole-directory snapshot rotation in its snapshot writer, and H11 in its residual. |
 | H8 | `simcore_gasdynamic_step.d` (only for subcycling) | Let the AMR driver step the levels itself. |
 | H9 | `bc/ghost_cell_effect/ghost_cell.d`, `bc/boundary_flux_effect.d` (built in Stage B) | In the `default:` branch of `make_GCE_from_json` and `make_BFE_from_json`: ask the package for an AMR effect before reporting an unknown type. |
 | H10 | `simcore_exchange.d`, end of `exchange_ghost_cell_boundary_data` (built in Stage C) | `amr_exchange_flow`: under MPI, refresh this rank's proxies of the coarse-fine partners on other ranks. |
-| H11 | `simcore_gasdynamic_step.d`, explicit fixed-grid step, before the time derivatives (built in Stage C) | `amr_exchange_fluxes`: under MPI, bring the fine fluxes of remote joins over, then reflux every coarse face. |
+| H11 | `simcore_gasdynamic_step.d`, explicit fixed-grid step, before the time derivatives (built in Stage C); and the Newton–Krylov residual (Stage D) | `amr_exchange_fluxes`: under MPI, bring the fine fluxes of remote joins over, then reflux every coarse face. |
 | H12 | `init.d`, `initLocalBlocks` (built in Stage C, `patches/0007`) | `amr_base_mpimap`: with in-loop AMR, a base-block `mpimap` that does not fit the number of MPI ranks is replaced by the package's own spread of the base blocks, so runs start and restart on any number of ranks. |
 | — | `makefile` (built in Stage B) | `WITH_AMR=1` adds `-version=amr` and the sources listed in `$(AMR_DIR)/amr_files.mk`. |
 
@@ -144,7 +144,9 @@ config.amr = {
    sensor = "pressure_jump",  -- "density_jump" | "nng" | "kad" | "udf"
    f_refine = 0.1,            -- refine blocks with any cell above this
    f_coarsen = 0.05,          -- coarsen families with every cell below this
-   regrid_interval = 10,      -- steps (transient) or NK phases (steady)
+   regrid_interval = 10,      -- transient: steps between regrids
+   steady_cycles = 0,         -- steady (NK): adaptation cycles in the loop (0: offline, lmr-amr adapt)
+   steady_drop = 0.0,         -- steady: also regrid once the relative residual has fallen this much
    buffer_blocks = 1,
    protect_patches = {"wall"},
    max_blocks = 100000,
@@ -408,3 +410,27 @@ Base 80 to t = 0.5 (900 blocks, 58k cells at the end; 1374 steps): 1 rank 122 s,
 - **The obstacle** was the core's start-up, not the restart: `initLocalBlocks` gives every rank its base blocks from `lmrsim/mpimap`, and aborts if the map names a rank beyond `-np` or leaves a rank without blocks. The restore itself already spreads the snapshot's leaves over however many ranks run.
 - **Hook H12** (`patches/0007`, `amr_base_mpimap` in `regrid.d`): with in-loop AMR, the map's lines pass through the package; one that does not fit the number of ranks is replaced, in memory, by a spread of the base blocks (`partitionBlocks`, by cells). A map that fits is kept, and runs without in-loop AMR are untouched. The base blocks only matter until the first regrid or the restore. With more ranks than base blocks, the run stops with a message asking for a finer split.
 - **Check** (forward step, base 40 in 15 blocks, t = 1): a 4-rank run stopped at step 600 and restarted on 2, 3, 4 and 8 ranks and with `lmr run` (threads). All five restarts are bit-identical to each other at every snapshot, and match the continuous run to the core's restart round-off (5.8e-11 of the range at the end), with the same leaves. Fresh starts on 3 and 6 ranks with a 4-rank `mpimap` are bit-identical to the 1-thread run; 16 ranks stop with the message; a fixed adapted mesh on 4 ranks keeps its own map and stays bit-identical to shared memory.
+
+## 12. Stage D status
+
+### D1: steady in-loop AMR with Newton–Krylov (done, 2026-12-15)
+
+**Built** (hooks in `patches/0008`; `regrid.d`):
+- **Cycles:** `config.amr.steady_cycles = N` adapts N times in one NK run. A cycle regrids once the solution has converged on its mesh: at the stopping checks, convergence with cycles left becomes a regrid at the next step (H7b). With `steady_drop`, a cycle also regrids once the relative residual has fallen by that factor since the last regrid. Each regrid is one pass of the leaf choice, as an offline `lmr-amr adapt` cycle is.
+- **A fresh start on each mesh** (H7a): new blocks get their GMRES workspace; the preconditioner is set up again for every block; the residual is evaluated on the new mesh and becomes the new reference (as a fresh run's would be); the CFL returns to the phase's start CFL, and the preconditioner is updated on that step.
+  - Without new reference residuals, the relative residual after a regrid came out above 1 (finer cells at the shock), and the auto-CFL law (growth only below `threshold_relative_residual_for_cfl_growth`) held the CFL at 1 for 17 steps: the last wedge cycle took 116 steps against 77.
+- **Preconditioner stencils:** `initialize_jacobian` gathers each cell's stencil by appending to its `cell_list` and `face_list`, so setting it up again on a kept or reused block doubled the stencils and the first Newton step after the second regrid blew up (global residual 1.8e11, then negative mass). The regrid now empties those lists (interior and ghost cells) before the solver sets up the preconditioner. The first regrid had escaped because every leaf was a new block.
+- **Snapshots:** NK keeps its last `total_snapshots` and rotates them by renaming the current blocks' files; with in-loop AMR it moves whole snapshot directories instead (grids and `amr-forest.json` go with them). Snapshots record the cycles done, so a restart carries on with the cycles that remain.
+- **MPI:** H11 also sits in the NK residual, before the source terms, so coarse-fine joins reflux under MPI in steady runs too.
+
+**Checks** (offline Stage B results from `study/stage-b`; step counts per mesh):
+
+| Case | Offline (three `lmr run`s) | In the loop (one run) |
+|---|---|---|
+| Wedge, base 32 + 2 levels | 79 + 52 + 79 steps, 12,032 cells, 82 s | 79 + 53 + 77 steps, 12,032 cells, 85 s |
+| Sphere, base 8 + 2 levels | 130 + 28 + 55 steps, 9,984 cells, 55 s | 130 + 28 + 54 steps, 9,984 cells, 61 s |
+
+Both give the offline results to every printed digit: the wedge β 32.196° (−0.044°) with plateaus within 0.04%; the sphere −0.00% of the Rayleigh pitot pressure and a standoff of 0.2172 R. Wall times are within run-to-run noise.
+- **Restart:** a wedge run stopped mid-way through the last cycle (step 150) restarts and converges at step 207 (continuous: 209); one stopped before the second cycle (step 100) restarts, converges, adapts at step 133 as the continuous run did, and finishes. Both give the same result.
+- **Early regrids:** `steady_drop` = 1e-3 or 1e-5 regrids before full convergence, with the same meshes and result in 202 steps instead of 209: Newton–Krylov converges quadratically, so little is saved.
+- **MPI** (wedge split into 8 base blocks, `WEDGE_SPLIT=2`): shared memory, 2 and 4 ranks give the same meshes and the same result to every printed digit, in 212, 209 and 211 steps (GMRES sums its dot products across ranks, so the runs are not bit-identical), in 84, 44 and 28 s: Newton–Krylov runs on one thread in shared memory, so MPI is its only parallelism. The boundary mass balance stays at round-off (4e-11, 3e-10, 9e-12).

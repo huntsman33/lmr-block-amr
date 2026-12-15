@@ -12,7 +12,7 @@ core only through a few essential hooks. The design is in
 [EILMER_AMR_PLAN.md](EILMER_AMR_PLAN.md) holds the requirements, taken from an
 OpenFOAM AMR study, and an earlier cell-based design.
 
-## Status: Stages A and B done; Stage C (MPI) under way
+## Status: Stages A–C done; Stage D under way
 
 Stage B, all inside `lmr` built with `WITH_AMR=1` (see Requirements):
 1. **Conservative coarse-fine joins:** prolongation into fine ghost cells,
@@ -26,13 +26,22 @@ Stage B, all inside `lmr` built with `WITH_AMR=1` (see Requirements):
    `amr-forest.json`, grids and flow files (hook H3c), and the run continues
    as if it had not stopped.
 
-Stage C so far: **MPI** (`lmr-mpi-run`, hooks H10–H11).
+Stage C: **MPI** (`lmr-mpi-run`, hooks H10–H12).
 - Coarse-fine joins across ranks: each rank keeps proxies of the remote partners
   of its joins, refreshed by an exchange of its own.
 - In-loop AMR under MPI: every rank makes the same leaf choice, the leaves are
   spread over the ranks in forest order at every regrid, and blocks move between
   ranks with their state, exactly. Restart works under MPI too.
 - Results are bit-identical to shared memory on 1, 2, 4 and 8 ranks.
+
+Stage D so far: **steady runs adapt in the loop** (hook H7). With
+`config.amr.steady_cycles = N`, one Newton–Krylov run converges on the base
+mesh, regrids, converges again, and so on N times, as the offline cycles of
+Stage A do but without stopping (each cycle starts like a fresh run: new
+reference residuals, the phase's start CFL). The wedge and the sphere give the
+offline results to every printed digit, in the same number of steps; restarts
+and MPI work (4 ranks: 3× faster than one, since Newton–Krylov runs on one
+thread in shared memory).
 
 Stage A, offline steady adaptation: `lmr-amr adapt` runs between steady Newton–Krylov solves:
 1. converge on the base mesh;
@@ -59,11 +68,11 @@ Validation: [examples/](examples/), with theory comparisons and cost tables.
 | Mach 3 forward step, transient (in-loop) | Base 40 + 2 levels: density along the OpenFOAM study's lines within 1.3% of Eilmer's uniform 160, with 2.4× fewer cell-steps and 1.5× less wall time; see [examples/forward-step](examples/forward-step/README.md) |
 
 Limitations:
-- Under MPI, coarse-fine joins need a transient run with an explicit update
-  scheme (the reflux waits for hook H11, which sits in that time step).
+- Under MPI, coarse-fine joins need a steady (Newton–Krylov) run or a transient
+  run with an explicit update scheme (the reflux waits for hook H11, which sits
+  in those two).
 - Structured base blocks only.
 - Curved-boundary snapping is 2D only.
-- Steady runs adapt offline, between solves; transient runs adapt in the loop.
 - In-loop runs do not support history cells, loads, solid blocks or moving grids.
 
 These are the subjects of Stages B–E.
@@ -89,6 +98,7 @@ These are the subjects of Stages B–E.
   | `0005-amr-mpi-hooks` | under MPI: refresh the proxies of remote coarse-fine partners after each ghost-cell exchange (H10, `simcore_exchange.d`), and reflux once the remote fine fluxes are in (H11, explicit fixed-grid step) |
   | `0006-amr-post-processing-hook` | `FlowSolution` (`flowsolution.d`) reads an adapted snapshot with its own blocks, so `snapshot2vtk`, `extract-line`, `probe-flow` and the rest work on in-loop runs (H6) |
   | `0007-amr-base-mpimap-hook` | `initLocalBlocks` (`init.d`): with in-loop AMR, a base-block `mpimap` that does not fit the number of MPI ranks gives way to the package's own spread, so runs start and restart on any number of ranks (H12) |
+  | `0008-amr-newton-krylov-hooks` | `newtonkrylovsolver.d`: set-up and restart (H3), regrid when a cycle is due and start the new mesh afresh (H7), regrid instead of stopping while cycles remain (H7), each snapshot's block layout and whole-directory snapshot rotation (H5), and the MPI reflux in the residual (H11) |
 
   An `lmr` without `WITH_AMR=1` rejects the conservative joins as an unknown effect type; use `lmr-amr adapt --joins=mapped` with it.
 
@@ -154,12 +164,24 @@ to write an `mpimap` for a fixed adapted mesh.
 mpirun -np 4 lmr-mpi-run
 ```
 
-For a **steady** run, adapt between solves:
+For a **steady** run, either adapt in the loop, with `steady_cycles` in
+`config.amr`, in one run:
+
+```lua
+config.amr = {enabled=true, max_level=2, block_size={8, 8}, steady_cycles=2}
+```
+
+or adapt offline, between solves:
 
 ```
 lmr prep-grid --job=grid.lua && lmr prep-sim --job=job.lua && lmr run
 lmr-amr adapt --out=lmrsim-next && mv lmrsim lmrsim-cycle0 && mv lmrsim-next lmrsim && lmr run
 ```
+
+In the loop, a cycle regrids once the solution has converged on its mesh (the
+stopping criteria); `steady_drop = 1e-4` regrids earlier, once the relative
+residual has fallen that much since the last regrid (it saved only a few
+steps on the wedge).
 
 `lmr-amr help` lists the options. Each one overrides `config.amr`.
 

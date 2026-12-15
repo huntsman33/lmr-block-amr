@@ -26,6 +26,14 @@ The domain must start **partly filled** with free stream. `SPHERE_INIT` (default
 - The fine N = 32 cold start also needs NK's physicality check and line search
   (now on in `job.lua`).
 
+## Stage D: in-loop adaptation (2026-12-15)
+
+`SPHERE_CYCLES=2` at `lmr prep-sim` sets `config.amr.steady_cycles`: one
+`lmr run` then converges on the base mesh, adapts, converges, adapts and
+converges, as the two offline cycles do. It takes 130 + 28 + 54 NK steps
+(offline: 130 + 28 + 55), ends with the same 9,984 cells, and gives the same
+result: −0.00% of the Rayleigh pitot pressure, standoff 0.2172 R.
+
 ## Stage B: conservative coarse-fine joins (2026-12-15)
 
 `lmr-amr adapt` now writes conservative coarse-fine joins by default

@@ -37,6 +37,12 @@ struct AmrParams {
     string transfer = "linear";
     string joins = "conservative";
     int regridInterval = 10; // steps between in-loop regrids (transient runs); 0: none
+    // Steady (Newton-Krylov) runs: adaptation cycles in the loop (0: adapt offline with lmr-amr).
+    // A cycle regrids once the solution has converged on the current mesh (the stopping
+    // criteria), or earlier, when the relative residual has fallen by steadyDrop since the
+    // last regrid (0: only on convergence).
+    int steadyCycles = 0;
+    double steadyDrop = 0.0;
     // Load balance under MPI: leaves are spread over the ranks by cost (balance.enabled),
     // in cell equivalents: cells, plus per prolonged ghost cell, restricted ghost cell
     // and refluxed face (measured on the forward step: 0.12, 0.22 and 0.17); else by count.
@@ -60,6 +66,8 @@ struct AmrParams {
         if ("transfer" in j) transfer = j["transfer"].str;
         if ("joins" in j) joins = j["joins"].str;
         if ("regrid_interval" in j) regridInterval = to!int(j["regrid_interval"].integer);
+        if ("steady_cycles" in j) steadyCycles = to!int(j["steady_cycles"].integer);
+        if ("steady_drop" in j) steadyDrop = jsonDouble(j["steady_drop"]);
         if ("balance" in j && j["balance"].type == JSONType.object) {
             auto b = j["balance"];
             if ("enabled" in b) balanceCost = b["enabled"].type == JSONType.true_;
@@ -84,6 +92,8 @@ struct AmrParams {
         j["transfer"] = transfer;
         j["joins"] = joins;
         j["regrid_interval"] = regridInterval;
+        j["steady_cycles"] = steadyCycles;
+        j["steady_drop"] = steadyDrop;
         JSONValue b = parseJSON("{}");
         b["enabled"] = balanceCost;
         b["prolong_ghost"] = costProlongGhost;
