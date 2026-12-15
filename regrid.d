@@ -49,6 +49,7 @@
 module lmr.amr.regrid;
 
 import core.memory : GC;
+import core.time : MonoTime;
 import std.algorithm;
 import std.array;
 import std.conv;
@@ -195,6 +196,7 @@ public:
     int me, nranks = 1;      // this MPI rank and the number of ranks (0 and 1 in shared memory)
     int[] rankOf;            // MPI rank of each current block
     const(size_t[])[] nbrs;  // neighbour lists of the current leaves (null until needed)
+    double[] costs;          // costs of the current leaves, for the partition under MPI (null if unknown)
     size_t nbrsSearched;     // leaves whose neighbours the last regrid searched again
     size_t geomJoins, geomJoinsAll; // full-face joins of this rank whose ghost geometry the last regrid copied, of all
     bool geomAll;            // LMR_AMR_GEOM_ALL=1: copy the ghost geometry of every join (for comparison)
@@ -260,6 +262,7 @@ public:
         vi = VarIndex(vars);
         verbose = environment.get("LMR_AMR_VERBOSE", "0") == "1";
         geomAll = environment.get("LMR_AMR_GEOM_ALL", "0") == "1";
+        amrTimeEffects = verbose;
         // A work directory per rank (grids of new blocks pass through files).
         auto workTop = buildPath(lmrCfg.simDir, "amr", "work");
         if (cfg.is_master_task) {
@@ -280,8 +283,12 @@ public:
         }
     }
 
+    MonoTime loopStart;
+    bool loopStarted;
+
     void regridIfDue()
     {
+        if (!loopStarted) { loopStart = MonoTime.currTime; loopStarted = true; }
         if (SimState.step % P.regridInterval != 0) return;
         auto sw = StopWatch(AutoStart.yes);
         // At the start, repeat so that features in the initial state reach the finest level.
@@ -357,10 +364,7 @@ public:
         auto NF = new Forest(F); // same roots: shares the point hash
         NF.setLeaves(newLeaves);
         immutable size_t n = newLeaves.length;
-        // 3. Ranks of the new leaves, and which current blocks survive as new leaves.
-        auto cellsOf = new size_t[](n);
-        cellsOf[] = NF.cellsPerLeaf();
-        auto newRank = partitionBlocks(cellsOf, nranks);
+        // 3. Which current blocks survive as new leaves.
         size_t[LeafKey] currentOfLeaf;
         foreach (i, b; boxes) {
             if (b.nc[0 .. dim] != bs[0 .. dim]) continue;
@@ -375,6 +379,28 @@ public:
             if (auto p = Forest.keyOf(L) in currentOfLeaf) { keptFrom[b] = *p; ++nKept; }
         }
         mark("forest");
+        // The new leaves' neighbour lists, carried over where nothing changed around them,
+        // their costs, and their ranks (by cost under MPI, in forest order).
+        auto searched = new bool[](n);
+        size_t[][] newNbrs;
+        if (haveLeaves && nbrs !is null) {
+            newNbrs = carryNeighbours(F, NF, nbrs, keptFrom, nbrsSearched, searched);
+        } else {
+            // Until the first regrid the blocks are not F's leaves, so keptFrom does not index them.
+            newNbrs = allNeighbourLists(NF);
+            nbrsSearched = n;
+            searched[] = true;
+        }
+        mark("neighbours");
+        double[] newCosts;
+        int[] newRank;
+        if (nranks > 1) {
+            newCosts = leafCosts(NF, P, haveLeaves ? costs : null, keptFrom, searched);
+            newRank = partitionBlocks(newCosts, nranks);
+        } else {
+            newRank = new int[](n);
+        }
+        mark("partition");
         // 4. The old blocks each new leaf of this rank needs: a leaf that only changes rank
         // takes its old block whole; a new leaf, the old blocks it overlaps.
         bool[size_t][int] sendSet, recvSet;
@@ -466,7 +492,7 @@ public:
         // 6. Rebuild the core's block set (boundary conditions are made per face, as needed).
         rebuildBlocks(NF, keptFrom, newRank, globalBlocks.dup, newGrids, newData, newU0);
         // 7. The runtime's own view of the new blocks.
-        adopt(NF, newRank, keptFrom);
+        adopt(NF, newRank, newNbrs, newCosts);
         nCreated += n - nKept;
         nDropped += nOld - nKept;
         ++nChanges;
@@ -524,17 +550,12 @@ public:
         return u0;
     }
 
-    /// Make NF the current forest, once the core's blocks match it. keptFrom (null if
-    /// unknown) lets the neighbour lists carry over to NF.
-    void adopt(Forest NF, int[] newRank, const long[] keptFrom)
+    /// Make NF the current forest, once the core's blocks match it, with its leaves'
+    /// neighbour lists and costs (either may be null: worked out when needed).
+    void adopt(Forest NF, int[] newRank, const(size_t[])[] newNbrs, double[] newCosts)
     {
-        // Until the first regrid the blocks are not F's leaves, so keptFrom does not index them.
-        if (keptFrom !is null && haveLeaves && nbrs !is null) {
-            nbrs = carryNeighbours(F, NF, nbrs, keptFrom, nbrsSearched);
-            mark("neighbours");
-        } else {
-            nbrs = null;
-        }
+        nbrs = newNbrs;
+        costs = newCosts;
         OldBlock[] newBoxes;
         foreach (n, L; NF.leaves) {
             auto ob = new OldBlock();
@@ -593,9 +614,13 @@ public:
         // Grids and flow of every leaf of this rank, as written.
         immutable size_t n = leaves.length;
         immutable size_t ncells = F.cellsPerLeaf();
-        auto cellsOf = new size_t[](n);
-        cellsOf[] = ncells;
-        auto newRank = partitionBlocks(cellsOf, nranks);
+        auto rNbrs = allNeighbourLists(NF);
+        double[] rCosts;
+        int[] newRank = new int[](n);
+        if (nranks > 1) {
+            rCosts = leafCosts(NF, P, null, null, null);
+            newRank = partitionBlocks(rCosts, nranks);
+        }
         auto newGrids = new StructuredGrid[](n);
         auto newData = new double[][][](n);
         foreach (b, L; parallel(leaves, 1)) {
@@ -612,7 +637,7 @@ public:
         auto keptFrom = new long[](n);
         keptFrom[] = -1;
         rebuildBlocks(NF, keptFrom, newRank, globalBlocks.dup, newGrids, newData, new double[][][](n));
-        adopt(NF, newRank, null);
+        adopt(NF, newRank, rNbrs, rCosts);
         if (cfg.is_master_task) {
             writefln("AMR: restored the %d blocks (%d cells, up to level %d) of snapshot %d in %.2f s",
                      n, n * ncells, leaves.map!(L => L.level).maxElement, tindx, sw.peek.total!"usecs" / 1.0e6);
@@ -1164,6 +1189,15 @@ public:
 
     void writeSnapshot(int tindx)
     {
+        if (verbose && loopStarted) {
+            // Per rank: time in the loop, in regrids, and in each kind of coarse-fine effect.
+            immutable double loop = (MonoTime.currTime - loopStart).total!"usecs" / 1.0e6;
+            writefln("AMR rank %d at step %d: %d blocks; loop %.2f s, regrid %.2f s; prolong %.3f s (%d ghosts), " ~
+                     "restrict %.3f s (%d ghosts), reflux %.3f s (%d faces)", me, SimState.step,
+                     localFluidBlocks.length, loop, secondsInRegrid,
+                     amrEffectNs[0] / 1.0e9, amrEffectItems[0], amrEffectNs[1] / 1.0e9, amrEffectItems[1],
+                     amrEffectNs[2] / 1.0e9, amrEffectItems[2]);
+        }
         foreach (blk; localFluidBlocks) {
             auto sb = cast(SFluidBlock) blk;
             sb.write_underlying_grid(gridFilename(tindx, blk.id));

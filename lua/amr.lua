@@ -47,7 +47,7 @@ amr.defaults = {
    protect_patches = {},
    max_blocks = 100000,
    subcycle = false,
-   balance = {enabled = true, interval = 10, imbalance = 0.2},
+   balance = {enabled = true}, -- MPI: spread leaves by cost (cells + coarse-fine work), not by count
 }
 
 local knownSensors = {pressure_jump = true, density_jump = true}

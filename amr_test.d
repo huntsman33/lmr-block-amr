@@ -21,7 +21,7 @@ import lmr.amr.gridinterp;
 import lmr.amr.forest;
 import lmr.amr.simfiles : deepCopy;
 import lmr.amr.transfer;
-import lmr.amr.adapt : allNeighbourLists, carryNeighbours, partitionBlocks;
+import lmr.amr.adapt : AmrParams, allNeighbourLists, carryNeighbours, leafCost, leafCosts, partitionBlocks;
 
 int failures = 0;
 
@@ -116,6 +116,15 @@ void testForest()
     check(fine.length == 2 && fine.all!(n => F1.leaves[n].level == 1),
           format("root-1 leaf (0,1) has 2 finer neighbours across the join: got %d", fine.length));
 
+    // Costs for the MPI partition (cell equivalents): 4 cells, plus the coarse-fine work across the join.
+    AmrParams CP;
+    immutable double cCoarse = leafCost(F1, b01n, CP), cFine = leafCost(F1, *F1.find(Leaf(0, 1, [3, 0, 0])), CP);
+    check(fabs(cCoarse - (4 + (2 * CP.costRestrictGhost + CP.costRefluxFace) * 2)) < 1e-12,
+          format("the coarse leaf across the join pays restriction and refluxing: %g", cCoarse));
+    check(fabs(cFine - (4 + 2 * CP.costProlongGhost * 2)) < 1e-12,
+          format("a fine leaf at the join pays prolongation: %g", cFine));
+    check(leafCost(F1, *F1.find(Leaf(0, 0, [0, 1, 0])), CP) == 4, "a leaf away from the join costs its cells");
+
     // Now refine the level-1 child at the join, (3,0) on root 0: balance must refine root-1 leaf (0,1).
     size_t[][] nbrs; nbrs.length = F1.leaves.length;
     foreach (i; 0 .. F1.leaves.length) nbrs[i] = F1.allNeighbours(i);
@@ -155,6 +164,10 @@ void testForest()
     check(carried == allNeighbourLists(F2s), "carried neighbour lists equal a fresh search");
     check(searched < F2s.leaves.length, format("only leaves near the change searched: %d of %d",
                                               searched, F2s.leaves.length));
+    auto mask = new bool[](F2s.leaves.length);
+    carryNeighbours(F1, F2s, nbrs, kept, searched, mask);
+    auto carriedCost = leafCosts(F2s, CP, leafCosts(F1, CP, null, null, null), kept, mask);
+    check(carriedCost == leafCosts(F2s, CP, null, null, null), "carried costs equal costs worked out afresh");
 }
 
 void testConserveGroup()

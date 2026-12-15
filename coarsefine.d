@@ -56,6 +56,21 @@ import lmr.globalconfig;
 import lmr.globaldata;
 import lmr.sfluidblock;
 import lmr.amr.halo : amrPartnerBlock;
+import core.atomic : atomicOp;
+import core.time : MonoTime;
+
+// --- Timing (LMR_AMR_VERBOSE): time and items (ghost cells or faces) per kind of effect ---
+
+enum EffectKind { prolong, restrict, reflux }
+__gshared bool amrTimeEffects;
+shared long[3] amrEffectNs;
+shared long[3] amrEffectItems;
+
+private void addEffectTime(EffectKind k, MonoTime t0, size_t items)
+{
+    atomicOp!"+="(amrEffectNs[k], (MonoTime.currTime - t0).total!"nsecs");
+    atomicOp!"+="(amrEffectItems[k], cast(long) items);
+}
 
 // --- Factories, called from the core factories (bc hooks) ---
 
@@ -262,6 +277,8 @@ public:
     override void apply_structured_grid(double t, int gtl, int ftl)
     {
         if (!ready) build();
+        immutable MonoTime t0 = amrTimeEffects ? MonoTime.currTime : MonoTime.zero;
+        scope(exit) if (amrTimeEffects) addEffectTime(EffectKind.prolong, t0, targets.length);
         auto gm = blk.myConfig.gmodel;
         immutable double epsVA = blk.myConfig.epsilon_van_albada;
         immutable int dim = blk.myConfig.dimensions;
@@ -511,6 +528,8 @@ public:
     override void apply_structured_grid(double t, int gtl, int ftl)
     {
         if (!ready) build();
+        immutable MonoTime t0 = amrTimeEffects ? MonoTime.currTime : MonoTime.zero;
+        scope(exit) if (amrTimeEffects) addEffectTime(EffectKind.restrict, t0, 2 * ghosts.length);
         auto gm = blk.myConfig.gmodel;
         immutable bool viscous = blk.myConfig.viscous;
         foreach (i, ref g; ghosts) {
@@ -607,6 +626,8 @@ public:
     void reflux(int gtl)
     {
         if (!ready) build();
+        immutable MonoTime t0 = amrTimeEffects ? MonoTime.currTime : MonoTime.zero;
+        scope(exit) if (amrTimeEffects) addEffectTime(EffectKind.reflux, t0, joins.length);
         foreach (i, ref j; joins) {
             auto F = j.coarse.F;
             foreach (q; 0 .. F.length) F[q] = 0.0;
