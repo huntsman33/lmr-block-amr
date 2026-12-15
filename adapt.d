@@ -43,6 +43,10 @@ struct AmrParams {
     // last regrid (0: only on convergence).
     int steadyCycles = 0;
     double steadyDrop = 0.0;
+    // Transient runs: Berger-Oliger subcycling (hook H8). Level L steps 2^L times per
+    // coarse step, with the time step of its own cells; regrid_interval then counts
+    // steps of the finest level.
+    bool subcycle = false;
     // Load balance under MPI: leaves are spread over the ranks by cost (balance.enabled),
     // in cell equivalents: cells, plus per prolonged ghost cell, restricted ghost cell
     // and refluxed face (measured on the forward step: 0.12, 0.22 and 0.17); else by count.
@@ -68,6 +72,7 @@ struct AmrParams {
         if ("regrid_interval" in j) regridInterval = to!int(j["regrid_interval"].integer);
         if ("steady_cycles" in j) steadyCycles = to!int(j["steady_cycles"].integer);
         if ("steady_drop" in j) steadyDrop = jsonDouble(j["steady_drop"]);
+        if ("subcycle" in j) subcycle = j["subcycle"].type == JSONType.true_;
         if ("balance" in j && j["balance"].type == JSONType.object) {
             auto b = j["balance"];
             if ("enabled" in b) balanceCost = b["enabled"].type == JSONType.true_;
@@ -94,6 +99,7 @@ struct AmrParams {
         j["regrid_interval"] = regridInterval;
         j["steady_cycles"] = steadyCycles;
         j["steady_drop"] = steadyDrop;
+        j["subcycle"] = subcycle;
         JSONValue b = parseJSON("{}");
         b["enabled"] = balanceCost;
         b["prolong_ghost"] = costProlongGhost;

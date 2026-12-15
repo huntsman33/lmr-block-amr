@@ -49,7 +49,7 @@ The cost is refinement granularity, plus ghost-cell overhead, which grows as blo
 | H5 | `timemarching.d`, snapshot write | `amr.writeForest(tindx)`: the leaf list (ids, levels, parents, ranks) per snapshot. Grids are written per snapshot, as for moving grids. **Built in Stage B** (`amr_write_snapshot`). |
 | H6 | `flowsolution.d` (`FlowSolution`; built in Stage C, `patches/0006`) | `amr_snapshot_layout` (`post.d`): an adapted snapshot is read with its own leaves (their number, their grids in the snapshot, each a structured block of `block_size` cells with its base block's settings). `FlowSolution` serves `snapshot2vtk`, `extract-line`, `probe-flow`, `slice-flow`, `compute-norms` and Lua, so all of them work on in-loop runs. The first plan was a command-table entry in `main.d`; until this hook, `lmr-amr snapshot` stood in. |
 | H7 | `newtonkrylovsolver.d` (built in Stage D, `patches/0008`) | Steady in-loop AMR. At the top of a step, `amr_nk_regrid_if_due` regrids when a cycle is due; the solver then gives new blocks their GMRES workspace, sets up the preconditioner again and starts the new mesh as a fresh run would (residual, reference residuals, CFL). At the stopping checks, `amr_nk_converged` turns convergence into a regrid while cycles remain. The same patch puts H3/H3c in the NK start-up, H5 and a whole-directory snapshot rotation in its snapshot writer, and H11 in its residual. |
-| H8 | `simcore_gasdynamic_step.d` (only for subcycling) | Let the AMR driver step the levels itself. |
+| H8 | `timemarching.d`, the time step and the call of the gasdynamic step (built in Stage E, `patches/0009`) | Subcycling. `amr_subcycle_time_step` chooses the coarse step and each level's time ratio in place of `determine_time_step_size`; `amr_subcycled_step` then steps the levels itself, through the core's own explicit increment with only one time group's blocks active. Both return false when subcycling is off (or does not pay), and the core then steps as usual. The coarse partners' states interpolated in time and the flux registers hang on H10 and H11. |
 | H9 | `bc/ghost_cell_effect/ghost_cell.d`, `bc/boundary_flux_effect.d` (built in Stage B) | In the `default:` branch of `make_GCE_from_json` and `make_BFE_from_json`: ask the package for an AMR effect before reporting an unknown type. |
 | H10 | `simcore_exchange.d`, end of `exchange_ghost_cell_boundary_data` (built in Stage C) | `amr_exchange_flow`: under MPI, refresh this rank's proxies of the coarse-fine partners on other ranks. |
 | H11 | `simcore_gasdynamic_step.d`, explicit fixed-grid step, before the time derivatives (built in Stage C); and the Newton–Krylov residual (Stage D) | `amr_exchange_fluxes`: under MPI, bring the fine fluxes of remote joins over, then reflux every coarse face. |
@@ -100,7 +100,7 @@ The coarse-fine joins use the existing `GhostCellMappedCellCopy`: each ghost cel
 
 ### 4.4 Time stepping
 - **v1: one global time step** (all levels at the finest step), as in OpenFOAM. Simple, and still a large win in 3D. The Sedov study (Phase 5) measured that coarse regions also raise the global step: a hot core left coarse gave 1,873 steps against 3,274 when refined.
-- **v2: Berger–Oliger subcycling.** Each level steps at its own Δt, with ghost data interpolated in time and fluxes accumulated over the fine substeps. Coarse levels do up to 2^L fewer updates. This needs hook H8, and is fiddly with multistage Runge–Kutta (Chombo and AMReX describe how).
+- **v2: Berger–Oliger subcycling** (built in Stage E, §13). Each level steps at its own Δt, with ghost data interpolated in time and fluxes accumulated over the fine substeps. Coarse levels do up to 2^L fewer updates, but the gain is at most 1/f, where f is the finest level's share of the work (0.73–0.83 on our cases).
 
 ### 4.5 Indicators
 - **Default:** the pressure-jump sensor |∇p|Δx/p with the local Δx (R14).
@@ -150,7 +150,7 @@ config.amr = {
    buffer_blocks = 1,
    protect_patches = {"wall"},
    max_blocks = 100000,
-   subcycle = false,          -- v2
+   subcycle = false,          -- transient, shared memory: levels step with their own time step where it pays (§13)
    balance = {enabled = true},  -- MPI: spread leaves by cost (built in Stage C, §11); false: by count
 }
 ```
@@ -457,3 +457,28 @@ Both give the offline results to every printed digit: the wedge β 32.196° (−
 - **Leaf size matters in 3D:** 8³ leaves make the refined shell about twice as thick as 4³ leaves (the one-block buffer, and coarsening by whole families), for 2.7× the cell-steps at the same accuracy. 4³ leaves are the default for this case. OpenFOAM's cell-based AMR wraps the shock more tightly still (212k cells for two levels).
 - **Two levels reproduce uniform 128** (shock radius within 0.3% on every ray, spread, L1 density) with 16.5× fewer cell-steps and 6.7× less wall time. On 1/128 cells, with or without AMR, the shock is less round than on 1/64 (spread 3.1% against 1.5%): along the axis, where the two symmetry walls meet, the column of cells against both walls shows wall heating (density low by up to 25% at the same pressure) and the shock runs 2.5% ahead. That is lmr's scheme on finer cells, not AMR.
 - **MPI:** two levels on an 8-block base, 4 ranks against shared memory, to t = 0.15: bit-identical at every snapshot (up to 3,669 blocks), 1.9× faster than 20 threads (157 s against 294 s).
+
+## 13. Stage E status
+
+### E1: subcycling (done, 2026-12-16)
+
+**Built** (`subcycle.d`; hook H8 in `patches/0009`): `config.amr.subcycle = true`, for transient runs in shared memory with an explicit scheme of the form U_new = U_old + Δt Σ b_s dU/dt_s (euler, pc, midpoint, classic_rk3, tvd_rk3, classic_rk4).
+- **Time groups:** each level takes r = 1 or 2 substeps per substep of the level above. Levels with r = 1 join the level above in a group, which one call of the core's increment steps together, with the ordinary coarse-fine joins inside it. Groups step recursively, coarse first.
+- **Between groups:** while a finer group steps, its ghost cells are prolonged from the coarse state interpolated in time (conserved quantities, linear over the coarse step) at each stage's time. The fluxes through the join are recorded on both sides at every stage (weighted by b_s Δt), and the coarse cells get the difference once the finer group has caught up. Subcycled steps therefore conserve to round-off: with subcycling forced on every level (`LMR_AMR_SUBCYCLE_FORCE=1`), the Sedov energy drifts by 8e-13 of E/8, as without it.
+- **Choosing the ratios:** every `cfl_count` steps, all sets of ratios are tried. Each gets the largest coarse step all levels' own CFL limits allow (with the core's growth and `dt_max` rules), and the set with the least work per unit of simulated time wins: each level's cells times its substeps, plus a fixed cost per increment. Plain stepping is one of the sets, so subcycling switches itself off where it does not pay.
+  - This replaced a fixed ratio of 2 per level, which made the Sedov blast 2.3× slower: its hot core is smooth, so it is coarse, and it has the highest sound speed, so the coarse level sets the step.
+  - A level's step can only be a half of the level above's, so a level whose limit is 0.6 of the level above must run at 0.5. With most of the work at that level, plain stepping at 0.6 is cheaper.
+- **Cost of an increment:** the core's increment visits every local block in each of its phases, active or not, which cost a level-0 increment with 13 blocks 15 ms. The driver now gives it only the stepping group's blocks (about 4 ms).
+- **Regridding:** `regrid_interval` counts substeps of the finest level, so features move as far between regrids as without subcycling.
+
+**Results** (shared memory, 20 threads):
+
+| Case | Cell-steps, plain → subcycled | Wall | Accuracy |
+|---|---|---|---|
+| Forward step, 40 + 2 levels | 1.89e8 → 1.85e8 | 175 → 184 s | 1.74% → 1.74% from uniform 320 |
+| Forward step, 40 + 3 levels | 9.1e8 → 7.9e8 (−14%) | 734 → 701 s (−5%) | 1.34% → 1.34% |
+| Sedov, 32 + 2 levels | never chosen: 1.5e8 | 261 s plain | unchanged |
+
+- **The gain is bounded by 1/f**, where f is the finest level's share of the cell-steps: those cells take as many steps as before. Block AMR with buffers keeps f high: 0.83, 0.73 and 0.73 here, so 1.2–1.4× at best, and the extra increments eat part of that. Subcycling would pay more where the refined region is small and the coarse levels are not the ones that limit the step.
+- **Off by default** (`subcycle = false`): with it off, the forward step is bit-identical to Stage D's, MPI runs to shared memory, and the in-loop wedge is unchanged.
+- **Open:** MPI (the interpolated partner states and the fine-side flux registers would have to cross ranks); the regrid counter restarts from zero on restart.

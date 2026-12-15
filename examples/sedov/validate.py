@@ -148,6 +148,9 @@ def cost(case, last):
         for i, (s, c) in enumerate(rows):
             nxt = rows[i + 1][0] if i + 1 < len(rows) else steps
             cs += (nxt - s) * c
+        cfile = os.path.join(case, "lmrsim", "amr", "cellsteps.txt")
+        if os.path.exists(cfile):  # subcycled: the runtime's count per level
+            cs = sum(int(l.split()[2]) for l in open(cfile) if not l.startswith("#"))
     wall = float("nan")
     sfile = os.path.join(case, "summary.txt")
     if os.path.exists(sfile):
