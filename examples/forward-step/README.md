@@ -73,3 +73,8 @@ region), so it is not a useful measure here.
 - **The uniform meshes** are split into blocks of about 32×32
   (`STEP_SPLIT=1`), for thread parallelism. The AMR base keeps one block per
   patch, since the runtime tiles them into leaves.
+- **MPI** (Stage C): the base needs at least as many blocks as ranks, so split
+  it (`STEP_SPLIT=1`, with `STEP_SPLIT_CELLS=16` for 15 blocks at base 40) and
+  spread it with `STEP_NTASKS=N`, then `mpirun -np N lmr-mpi-run`. The leaves
+  are spread over the ranks at every regrid, and the results are bit-identical
+  to `lmr run` (EILMER_PATCH_AMR.md §11).

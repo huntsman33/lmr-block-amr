@@ -51,6 +51,8 @@ The cost is refinement granularity, plus ghost-cell overhead, which grows as blo
 | H7 | `newtonkrylovsolver.d` (optional) | Regrid between NK phases for steady runs. |
 | H8 | `simcore_gasdynamic_step.d` (only for subcycling) | Let the AMR driver step the levels itself. |
 | H9 | `bc/ghost_cell_effect/ghost_cell.d`, `bc/boundary_flux_effect.d` (built in Stage B) | In the `default:` branch of `make_GCE_from_json` and `make_BFE_from_json`: ask the package for an AMR effect before reporting an unknown type. |
+| H10 | `simcore_exchange.d`, end of `exchange_ghost_cell_boundary_data` (built in Stage C) | `amr_exchange_flow`: under MPI, refresh this rank's proxies of the coarse-fine partners on other ranks. |
+| H11 | `simcore_gasdynamic_step.d`, explicit fixed-grid step, before the time derivatives (built in Stage C) | `amr_exchange_fluxes`: under MPI, bring the fine fluxes of remote joins over, then reflux every coarse face. |
 | — | `makefile` (built in Stage B) | `WITH_AMR=1` adds `-version=amr` and the sources listed in `$(AMR_DIR)/amr_files.mk`. |
 
 - **Coarse-fine ghost cells and fluxes need H9.** The first plan was to append the package's own `GhostCellEffect` and `BoundaryFluxEffect` objects to the plain action lists of `BoundaryCondition`, with no hook. But the boundary conditions of a block are built from the runtime config as the block is constructed, and the effects a join needs are best named in that config (`lmr-amr` writes them, and later the regrid will). So the factories must know them. H9 is two five-line `version(amr)` blocks.
@@ -156,7 +158,7 @@ config.amr = {
 |---|---|---|---|
 | A | Offline steady adaptation (`lmr-amr adapt`): forest over the base blocks, curvilinear child grids, sensors, mapped-cell joins, solution transfer. Validate on a wedge and a cone with NK. | none | 4–6 weeks |
 | B | In-loop transient AMR with one global Δt: hooks H1–H6, runtime block creation and destruction, coarse-fine prolongation/restriction, refluxing. Shared memory first. | about 8 hooks, `version(amr)` | 6–8 weeks |
-| C | MPI: rank map, block migration (serialised block state), Morton balancing | none beyond B | 4–6 weeks |
+| C | MPI: rank map, block migration (serialised block state), Morton balancing | none beyond B was the estimate; two hooks in the end (H10, H11) | 4–6 weeks |
 | D | Steady NK regrid in the loop (H7), Sedov and forward-step validation against the OpenFOAM results in this repo | 1 hook | 2–3 weeks |
 | E | Subcycling (H8), and a GPU spike with chicken-style fixed blocks | 1 hook | open |
 
@@ -330,3 +332,54 @@ Building new blocks costs about 3 ms each (allocation), which is why retired blo
 - Flow fields agree to 1e-14 of each variable's range just after the restart, growing to 1e-11 by the end.
 - The core's own restart, on a uniform mesh without AMR, differs by the same 1e-14: it saves primitive variables and re-encodes the conserved ones. The AMR restart adds nothing to that.
 - A restart from a snapshot between regrid steps (step 656) also works; the next regrid comes at step 660, as in the continuous run.
+
+## 11. Stage C status: MPI
+
+### C1: coarse-fine joins across ranks (done, 2026-12-15)
+
+**Built** (`halo.d`, hooks H10 and H11 in `patches/0005`):
+- **Proxies:** a rank holds a proxy of each remote partner of its coarse-fine joins: an `SFluidBlock` built from the partner's grid, so its geometry is the partner's to the bit, with inert boundaries. The effects in `coarsefine.d` are unchanged: they look their partners up through `amrPartnerBlock`, which returns the block or its proxy.
+- **Flow exchange (H10),** at the end of `exchange_ghost_cell_boundary_data`: the cells behind each joined face, four layers of a fine block (the coarse ghosts average them) and two of a coarse block (the fine ghosts are prolonged from them).
+- **Flux exchange (H11),** before the time derivatives of the explicit fixed-grid step: the fluxes of each fine block's joined faces. Every coarse block then refluxes. Under MPI the reflux effect waits for this instead of acting among the post-flux actions; the result is the same, because nothing reads a coarse join face's flux in between.
+- **Messages** go on a duplicated communicator, so they never match the core's. There is one message per peer rank and kind, with the items in an order both sides derive from the joins alone (every join is described on both of its sides).
+- **Scope:** with coarse-fine joins under MPI the run must be transient, on a fixed grid, with an explicit update scheme (H11 sits only there); other cases are refused.
+- **`lmr-amr adapt|snapshot --ranks=N`** writes an `mpimap` that spreads the blocks over N ranks in forest order (`partitionBlocks`: contiguous runs of near-equal cell counts).
+
+**Check:** a fixed adapted forward-step mesh (342 blocks, 17 coarse-fine and 74 full-face joins across ranks on 4 ranks), 200 steps. Shared memory and 1, 2 and 4 MPI ranks give **bit-identical** fields.
+
+### C2: in-loop AMR under MPI (done, 2026-12-15)
+
+- **Same choice everywhere:** every rank holds the whole forest. Each evaluates the sensor maxima of the leaves on its own blocks; an `Allreduce(MAX)` shares them, and every rank then makes the same leaf choice.
+- **Partition:** at every regrid the new leaves are spread over the ranks in forest order (`partitionBlocks`), which keeps neighbours together and needs no communication.
+- **Data:** a new leaf's transfer reads only the old blocks it overlaps (slopes stop at old block edges), so each rank knows exactly which old blocks it needs and which of its own blocks others need. They go point to point. A leaf that only changes rank moves with its conserved quantities `U[0]`, so a move costs no round-off.
+- **Blocks:**
+  - Other ranks' blocks are shells (their size and id, as the core keeps remote blocks), reused across regrids.
+  - Under MPI every face of every local block gets a new boundary condition at each regrid, so all ranks set up their full-face mappings (which exchange messages) together.
+  - Proxies are rebuilt for the new joins, reusing those that stand for the same leaf, and the halo plan is redone.
+- **Snapshots and restart:** each rank writes its own blocks; the master writes `amr-forest.json`. A restart spreads the snapshot's leaves over the ranks and each rank reads its own.
+- **Base:** the core gives every rank its base blocks from `mpimap`, so the base needs at least as many blocks as ranks. From the first regrid the leaves are spread over all ranks.
+
+**Check** (forward step, base 40 split into 5 blocks, t = 1, 1358 steps, about 100 regrids that change the mesh): shared memory and 1, 2 and 4 ranks give the **same leaves and bit-identical fields at every snapshot**. A 4-rank run stopped at step 600 and restarted on 4 ranks has the same leaves at every later snapshot, and fields within round-off (2.5e-14 of the range after the restart, 1.8e-10 at the end), as for the core's restart.
+
+### C3: timing (first results, 2026-12-15)
+
+Forward step to t = 1 (base 40 in 15 blocks; 504 blocks, 32k cells at the end; 1358 steps), threads (`lmr run --max-cpus=N`) against MPI ranks (`lmr-mpi-run`, one thread each), one run at a time:
+
+| Workers | Threads | MPI ranks |
+|---|---|---|
+| 1 | 63 s | 64 s |
+| 2 | 38 s | 39 s |
+| 4 | 28 s | 26 s |
+| 8 | 25 s | 26 s |
+
+Base 80 to t = 0.5 (900 blocks, 58k cells at the end; 1374 steps): 1 rank 122 s, 4 ranks 48 s, 8 ranks 49 s, 8 threads 47 s. All runs of a set give bit-identical results.
+- **MPI costs the same as threads** at every count.
+- **Both stop gaining beyond 4 workers on this machine,** with or without AMR: uniform 160 without AMR runs 36 s on 1 thread, 16 s on 4 and 13 s on 8.
+- **Regridding does not get faster with more ranks:** about 3.3 s (24 ms per regrid) at base 40 and 7.5 s (52 ms per regrid) at base 80, 13–15% of the run. Every rank makes the global choice and, under MPI, rebuilds every face of its blocks.
+
+**Open:**
+- Regrid cost under MPI: rebuild only the faces whose neighbours or ranks changed; make the leaf choice cheaper for large forests.
+- The partition counts blocks only; it ignores join costs and how much moves.
+- Restart on a different number of ranks needs a base `mpimap` for that count.
+- Coarse-fine joins under MPI with steady NK (Stage D, with H7 and the reflux in the NK residual) or with STS and implicit updates.
+- A larger 3D case (Sedov, Stage D) and a machine with more memory bandwidth for scaling.

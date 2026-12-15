@@ -48,7 +48,7 @@ immutable string usage = `lmr-amr: offline block-structured AMR for Eilmer 5 (lm
 Usage:
   lmr-amr adapt [options]
   lmr-amr info  [--sim-dir=lmrsim]
-  lmr-amr snapshot --snapshot=N --out=DIR [--sim-dir=lmrsim] [--force]
+  lmr-amr snapshot --snapshot=N --out=DIR [--sim-dir=lmrsim] [--ranks=N] [--force]
 
 snapshot turns snapshot N of a run with in-loop AMR (each snapshot has its own
 blocks) into a standalone simulation directory whose snapshot 0000 is that
@@ -76,6 +76,8 @@ Options for adapt (each overrides config.amr from amr.lua, then the forest's sav
   --transfer=linear|inject   reconstruction on refinement (default linear)
   --joins=conservative|mapped  coarse-fine joins: prolongation, restriction and refluxing
                        (default; needs lmr built WITH_AMR=1), or Stage A's one-cell mapped copy
+  --ranks=N            MPI tasks to spread the blocks over, in forest order (default 1;
+                       conservative joins only)
   --dry-run            report what would change; write nothing
   --force              replace --out if it exists
 `;
@@ -242,7 +244,7 @@ AmrParams resolveParams(Simulation S, string[string] cli)
 int adaptCommand(string[] args)
 {
     string simDir = "lmrsim", outDir = "lmrsim-adapted";
-    int snapshot = -1, transferSnapshot = -1;
+    int snapshot = -1, transferSnapshot = -1, ranks = 1;
     bool dryRun = false, force = false;
     string[string] cli;
     void opt(string key, string value) { cli[key] = value; }
@@ -262,6 +264,7 @@ int adaptCommand(string[] args)
         "grid-order", &opt,
         "transfer", &opt,
         "joins", &opt,
+        "ranks", &ranks,
         "dry-run", &dryRun,
         "force", &force);
     if (helpInfo.helpWanted) { write(usage); return 0; }
@@ -406,7 +409,10 @@ int adaptCommand(string[] args)
     writefln("  mass: %.12e -> %.12e (relative change %.2e)", oldMass, newMass, (newMass - oldMass) / oldMass);
 
     // 5. Write the new simulation directory.
-    writeSimulation(S, outDir, NF, roots, P, cycle + 1, grids, newData, blockJsons, connections, sol, vars);
+    if (ranks > 1 && P.joins != "conservative") {
+        throw new Exception("--ranks needs conservative joins: the mapped-cell search sees only local blocks.");
+    }
+    writeSimulation(S, outDir, NF, roots, P, cycle + 1, grids, newData, blockJsons, connections, sol, vars, ranks);
     writefln("  wrote %s in %.2f s", outDir, sw.peek.total!"msecs" / 1000.0);
     return 0;
 }
@@ -471,7 +477,7 @@ bool locateNewCell(const Forest NF, OldBlock ob, size_t oldCell, out size_t blk,
 
 void writeSimulation(Simulation S, string outDir, const Forest NF, Root[] roots, const AmrParams P, int cycle,
                      StructuredGrid[] grids, double[][][] newData, JSONValue[] blockJsons,
-                     JSONValue[] connections, OldSolution sol, const string[] vars)
+                     JSONValue[] connections, OldSolution sol, const string[] vars, int ranks = 1)
 {
     immutable size_t nb = NF.leaves.length;
     mkdirRecurse(buildPath(outDir, "grid"));
@@ -514,7 +520,7 @@ void writeSimulation(Simulation S, string outDir, const Forest NF, Root[] roots,
     size_t[] ncells;
     foreach (b; 0 .. nb) { labels ~= format("FluidBlock-%d", b); ncells ~= NF.cellsPerLeaf(); }
     writeBlocksList(buildPath(outDir, "blocks.list"), labels, ncells);
-    writeMpimap(buildPath(outDir, "mpimap"), nb);
+    writeMpimap(buildPath(outDir, "mpimap"), partitionBlocks(ncells, ranks));
 
     // Grids and grid metadata.
     foreach (b, g; grids) {
@@ -614,9 +620,9 @@ int infoCommand(string[] args)
 int snapshotCommand(string[] args)
 {
     string simDir = "lmrsim", outDir;
-    int snapshot = -1;
+    int snapshot = -1, ranks = 1;
     bool force = false;
-    getopt(args, "sim-dir", &simDir, "snapshot", &snapshot, "out", &outDir, "force", &force);
+    getopt(args, "sim-dir", &simDir, "snapshot", &snapshot, "out", &outDir, "force", &force, "ranks", &ranks);
     if (snapshot < 0 || outDir.length == 0) throw new Exception("snapshot needs --snapshot=N and --out=DIR");
     if (exists(outDir)) {
         if (!force) throw new Exception(outDir ~ " exists; use --force to replace it.");
@@ -646,6 +652,14 @@ int snapshotCommand(string[] args)
         }
         foreach (b; 0 .. S.nblocks) {
             copy(fluidFile(S.dir, snapshot, b, S.fieldFmt), fluidFile(outDir, 0, b, S.fieldFmt));
+        }
+        if (ranks > 1) {
+            size_t[] nc;
+            foreach (b; 0 .. S.nblocks) {
+                auto bj = S.cfg["block_" ~ to!string(b)];
+                nc ~= bj["nic"].integer * bj["njc"].integer * (S.dim == 3 ? bj["nkc"].integer : 1);
+            }
+            writeMpimap(buildPath(outDir, "mpimap"), partitionBlocks(nc, ranks));
         }
         writefln("lmr-amr snapshot: %s snapshot %d has the base layout (%d blocks); wrote %s", simDir, snapshot,
                  S.nblocks, outDir);
@@ -679,7 +693,7 @@ int snapshotCommand(string[] args)
     JSONValue[] connections;
     auto blockJsons = leafBlockJsons(F, findFullFaceTemplate(roots, dim), P.joins == "conservative",
                                      nFullFace, nCoarseFine, nPhysical, connections);
-    writeSimulation(S, outDir, F, roots, P, 0, grids, data, blockJsons, connections, null, vars);
+    writeSimulation(S, outDir, F, roots, P, 0, grids, data, blockJsons, connections, null, vars, ranks);
     JSONValue info = parseJSON("{}");
     info["source"] = absolutePath(simDir);
     info["snapshot"] = snapshot;

@@ -32,6 +32,12 @@ bcDict = {
 }
 makeFluidBlocks(bcDict, flowDict)
 
+-- STEP_NTASKS=n spreads the blocks over n MPI tasks (lmr-mpi-run); the default is one task per block.
+-- In-loop AMR then spreads its leaves over the same tasks at every regrid.
+if os.getenv("STEP_NTASKS") then
+   mpiDistributeBlocks{ntasks=tonumber(os.getenv("STEP_NTASKS")), dist="load-balance"}
+end
+
 -- In-loop block AMR (base STEP_N = 40, two levels: the finest level is 160 per unit).
 -- STEP_AMR=0 runs the mesh as it is.
 config.amr = {

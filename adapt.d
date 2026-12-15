@@ -323,14 +323,18 @@ struct LeafChoice {
  */
 LeafChoice chooseLeaves(Forest F, OldSolution sol, const AmrParams P)
 {
+    auto smax = new double[](F.leaves.length);
+    foreach (i, L; F.leaves) smax[i] = leafSensorMax(F, sol, L);
+    return chooseLeavesFromSensor(F, smax, P);
+}
+
+/// The new leaf set from the largest sensor value on each current leaf.
+LeafChoice chooseLeavesFromSensor(Forest F, const double[] smax, const AmrParams P)
+{
     LeafChoice c;
     immutable size_t n = F.leaves.length;
-    auto smax = new double[](n);
     size_t[][] nbrs; nbrs.length = n;
-    foreach (i; 0 .. n) {
-        smax[i] = leafSensorMax(F, sol, F.leaves[i]);
-        nbrs[i] = F.allNeighbours(i);
-    }
+    foreach (i; 0 .. n) nbrs[i] = F.allNeighbours(i);
     auto prot = new bool[](n);
     foreach (i; 0 .. n) prot[i] = leafIsProtected(F, i, P);
     auto target = new int[](n);
@@ -416,4 +420,33 @@ size_t loadSnapData(Root[] roots, JSONValue bj)
         ++nsnap;
     }
     return nsnap;
+}
+
+/**
+ * MPI ranks for blocks in forest order: contiguous runs of near-equal cell
+ * counts (each block goes to the rank whose share holds its middle cell), so
+ * that neighbouring leaves tend to share a rank. Every rank gets a block when
+ * there are at least as many blocks as ranks.
+ */
+int[] partitionBlocks(const size_t[] cells, int nranks)
+{
+    auto rank = new int[](cells.length);
+    if (nranks <= 1 || cells.length == 0) return rank;
+    if (cells.length < nranks) {
+        throw new Exception(format("%d blocks cannot fill %d MPI ranks.", cells.length, nranks));
+    }
+    double total = 0.0;
+    foreach (c; cells) total += c;
+    double before = 0.0;
+    foreach (b, c; cells) {
+        rank[b] = min(nranks - 1, cast(int) floor((before + 0.5 * c) * nranks / total));
+        before += c;
+    }
+    // Uneven blocks can leave a rank empty: then split by count instead.
+    auto used = new bool[](nranks);
+    foreach (r; rank) used[r] = true;
+    if (!used.all) {
+        foreach (b; 0 .. cells.length) rank[b] = cast(int) (b * nranks / cells.length);
+    }
+    return rank;
 }

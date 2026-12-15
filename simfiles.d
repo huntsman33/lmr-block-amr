@@ -184,13 +184,11 @@ void writeBlocksList(string fname, string[] labels, size_t[] ncells)
     std.file.write(fname, w.data);
 }
 
-/// Every block on MPI task 0. The mapped-cell search used at coarse-fine joins
-/// only finds cells in local blocks (mapped_cell_copy.d), so Stage A keeps all
-/// blocks on one task.
-void writeMpimap(string fname, size_t nblocks)
+/// The MPI task of every block (all 0 for a single task).
+void writeMpimap(string fname, const int[] ranks)
 {
     auto w = appender!string();
     w.put("# indx mpiTask\n");
-    foreach (i; 0 .. nblocks) formattedWrite(w, "%4d %4d\n", i, 0);
+    foreach (i, r; ranks) formattedWrite(w, "%4d %4d\n", i, r);
     std.file.write(fname, w.data);
 }

@@ -8,25 +8,31 @@ leaves tile the domain, so every leaf is an ordinary `SFluidBlock`.
 
 The package is meant to stay as self-contained as possible, touching the lmr
 core only through a few essential hooks. The design is in
-[EILMER_PATCH_AMR.md](EILMER_PATCH_AMR.md); §9 gives the Stage A status and §10 the Stage B status.
+[EILMER_PATCH_AMR.md](EILMER_PATCH_AMR.md); §9 gives the Stage A status, §10 Stage B and §11 Stage C.
 [EILMER_AMR_PLAN.md](EILMER_AMR_PLAN.md) holds the requirements, taken from an
 OpenFOAM AMR study, and an earlier cell-based design.
 
-## Status: Stage A done; Stage B under way
+## Status: Stages A and B done; Stage C (MPI) under way
 
-Stage B so far, all inside `lmr` built with `WITH_AMR=1` (see Requirements):
+Stage B, all inside `lmr` built with `WITH_AMR=1` (see Requirements):
 1. **Conservative coarse-fine joins:** prolongation into fine ghost cells,
    restriction into coarse ghost cells, and refluxing of the coarse face fluxes.
 2. **In-loop AMR for transient runs:** every `regrid_interval` steps, at the top
    of the step and before the time step is chosen, blocks are refined and
-   coarsened in place (hooks H3–H5). Shared memory only.
+   coarsened in place (hooks H3–H5).
 
    A transient run can restart from any snapshot, adapted or not
    (`lmr run -s N`): the leaves are rebuilt from the snapshot's
    `amr-forest.json`, grids and flow files (hook H3c), and the run continues
    as if it had not stopped.
 
-Next: MPI (Stage C).
+Stage C so far: **MPI** (`lmr-mpi-run`, hooks H10–H11).
+- Coarse-fine joins across ranks: each rank keeps proxies of the remote partners
+  of its joins, refreshed by an exchange of its own.
+- In-loop AMR under MPI: every rank makes the same leaf choice, the leaves are
+  spread over the ranks in forest order at every regrid, and blocks move between
+  ranks with their state, exactly. Restart works under MPI too.
+- Results are bit-identical to shared memory on 1, 2, 4 and 8 ranks.
 
 Stage A, offline steady adaptation: `lmr-amr adapt` runs between steady Newton–Krylov solves:
 1. converge on the base mesh;
@@ -53,7 +59,8 @@ Validation: [examples/](examples/), with theory comparisons and cost tables.
 | Mach 3 forward step, transient (in-loop) | Base 40 + 2 levels: density along the OpenFOAM study's lines within 1.3% of Eilmer's uniform 160, with 2.4× fewer cell-steps and 1.5× less wall time; see [examples/forward-step](examples/forward-step/README.md) |
 
 Limitations:
-- Shared-memory runs only: the coarse-fine joins reach other blocks directly, in the same process.
+- Under MPI, coarse-fine joins need a transient run with an explicit update
+  scheme (the reflux waits for hook H11, which sits in that time step).
 - Structured base blocks only.
 - Curved-boundary snapping is 2D only.
 - Steady runs adapt offline, between solves; transient runs adapt in the loop.
@@ -79,6 +86,7 @@ These are the subjects of Stages B–E.
   | `0002-amr-build-switch` | `make WITH_AMR=1` adds `-version=amr` and the sources in `$(AMR_DIR)/amr_files.mk` (`AMR_DIR` defaults to `src/lmr/amr`) |
   | `0003-amr-bc-factory-hooks` | the boundary-condition factories build the AMR effects named in the config (hook H9) |
   | `0004-amr-time-loop-hooks` | `timemarching.d`: set up in-loop AMR and restore an adapted snapshot on restart (H3), regrid at the top of the step (H4), write each snapshot's block layout (H5) |
+  | `0005-amr-mpi-hooks` | under MPI: refresh the proxies of remote coarse-fine partners after each ghost-cell exchange (H10, `simcore_exchange.d`), and reflux once the remote fine fluxes are in (H11, explicit fixed-grid step) |
 
   An `lmr` without `WITH_AMR=1` rejects the conservative joins as an unknown effect type; use `lmr-amr adapt --joins=mapped` with it.
 
@@ -120,6 +128,17 @@ as if it had not stopped. The AMR thresholds (`f_refine`, `f_coarsen`,
 deepest level. A snapshot with leaf blocks needs in-loop AMR to restart from;
 `lmr run` without it says so.
 
+Under **MPI**, run `lmr-mpi-run` as usual. The base needs at least as many
+blocks as ranks (the core gives every rank its base blocks from `mpimap`;
+`mpiDistributeBlocks{ntasks=N}` in the job spreads them); from the first regrid
+the leaves are spread over all ranks. A run with in-loop AMR may restart on the
+same number of ranks. `lmr-amr adapt` and `lmr-amr snapshot` take `--ranks=N`
+to write an `mpimap` for a fixed adapted mesh.
+
+```
+mpirun -np 4 lmr-mpi-run
+```
+
 For a **steady** run, adapt between solves:
 
 ```
@@ -137,7 +156,7 @@ For steady runs on fine structured meshes, set `config.epsilon_van_albada = 1.0e
 |---|---|
 | `lmramr.d`, `forest.d`, `gridinterp.d`, `transfer.d`, `simfiles.d` | `lmr-amr` (D) |
 | `adapt.d` | the adaptation core shared by `lmr-amr` and `lmr`: leaf choice, child grids, leaf boundary conditions |
-| `coarsefine.d`, `regrid.d`, `amr_files.mk` | the AMR runtime compiled into `lmr` (`WITH_AMR=1`): conservative coarse-fine joins, in-loop regrid and restart |
+| `coarsefine.d`, `halo.d`, `regrid.d`, `amr_files.mk` | the AMR runtime compiled into `lmr` (`WITH_AMR=1`): conservative coarse-fine joins, their MPI halo, in-loop regrid and restart |
 | `lua/amr.lua` | prep-time module (`config.amr`, curved-boundary data) |
 | `examples/` | wedge, cone and sphere (steady), forward step (transient) validation studies |
 | `amr_test.d` | unit tests (`make test`) |
