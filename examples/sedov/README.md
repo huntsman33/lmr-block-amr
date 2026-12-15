@@ -15,7 +15,7 @@ The AMR runs start from a base of 32 cells per side (one block) with leaves of
 
 ```
 ./run-study.sh all                 # uniform 32 and 64, then AMR with 1 and 2 levels (study/ by default; STUDY overrides)
-./run-study.sh uniform 128         # the reference for 2 levels (about 4 hours)
+./run-study.sh uniform 128         # the reference for 2 levels (about 2.5 hours)
 ./run-study.sh validate
 ```
 
@@ -42,6 +42,7 @@ Shared memory, 20 threads, one run at a time. Exact R = 0.7827 at t = 0.5.
 | **AMR 32 + 1 level** | 64 | **132,224** | 586 | **3.7e7** | **291 s** | +0.99% | 1.62% | 22.0 / 6.6 / 14.0% | 4.28 |
 | **AMR 32 + 2 levels** | 128 | **541,696** | 788 | **1.5e8** | **1,270 s** | +0.95% | 2.77% | 24.8 / 10.1 / 15.7% | 4.31 |
 | AMR 32 + 2 levels, 8³ leaves | 128 | 950,272 | 1,007 | 4.1e8 | 2,475 s | +0.85% | 3.06% | 23.1 / 8.9 / 15.8% | 4.44 |
+| Uniform 128 | 128 | 2,097,152 | 1,174 | 2.5e9 | 8,449 s | +0.83% | 3.12% | 23.4 / 5.2 / 24.5% | 4.47 |
 
 Every run conserves energy to round-off (|dE| ≤ 1.4e-11 of E/8), including the
 regrids and the coarse-fine joins.
@@ -53,20 +54,22 @@ regrids and the coarse-fine joins.
   The L1 pressure error is higher (6.6% against 4.8%), but that norm is
   dominated by the shock foot, where the exact pressure is p0 = 1e-3 and any
   smearing ahead of R counts in full.
-- **Two levels:** a better shock radius and velocity profile than uniform 64,
-  but a less round shock (spread 2.77% against 1.51%). On the finest level the
-  shock runs further ahead along the axis (+2.5%) and lags on the body diagonal,
-  and the L1 density error, which is dominated by where the shock sits on each
-  ray, is no better than uniform 64's.
-  - The shock is on the finest level on every ray at every snapshot (checked
-    at 0.05 intervals), so this is not under-refinement.
-  - Along the axis the column of cells against both symmetry walls shows wall
-    heating: behind the shock, density low by up to 25% at the same pressure.
+- **Two levels reproduce uniform 128** with a quarter of its cells at the end,
+  16.5× fewer cell-steps and 6.7× less wall time (1,270 s against 8,449 s).
+  The shock radius on each ray agrees within 0.3% (axis +2.46% against +2.51%,
+  face +0.70% against +0.59%, body −0.31% against −0.61%), and so do the spread
+  and the L1 density error; the velocity profile is closer to exact (L1 |u|
+  15.7% against 24.5%).
+  - **The shock is less round on 1/128 cells than on 1/64** (spread 3.1%
+    against 1.5%), with or without AMR. Along the axis, the column of cells
+    against both symmetry walls shows wall heating: behind the shock the density
+    is low by up to 25% at the same pressure, and the shock runs ahead (+2.5%).
     One cell away from the walls the peak density is 4.2, as good as anywhere.
-    Uniform 64 and one-level AMR show the same dip, smaller (3.61 against
-    3.70), which suggests it is a property of the finer cells, not of the
-    coarse-fine joins.
-  - Uniform 128 is the reference that settles this (pending).
+    Uniform 128 has the same corner (peak 3.25 on the axis against AMR's 3.35),
+    so this is lmr's scheme on finer cells, not AMR.
+  - The L1 norms are dominated by where the shock sits on each ray, so on
+    this case they stop improving past 64 per side; the shock radius, its peak
+    and the velocity keep improving.
 - **Leaf size:** 4³ leaves need 0.57× the cells and 0.37× the cell-steps of 8³
   leaves for the same accuracy. With 8³ leaves the one-block buffer and the
   coarsening of whole families make the refined shell about twice as thick:
@@ -76,7 +79,9 @@ regrids and the coarse-fine joins.
   more tightly than 4³ blocks) in 1.8e8 cell-steps and 171 s, with R err +0.12%,
   spread 0.37%, L1 ρ 13.4% and peak 4.97. Its uniform 64 had R err −1.64%,
   spread 4.4% and L1 ρ 25.5%, so Eilmer's uniform 64 is the better of the two;
-  its uniform 128 had spread 2.3% and L1 ρ 14.7%.
+  its uniform 128 had spread 2.3% and L1 ρ 14.7%. The two codes' schemes differ
+  (Kurganov against AUSMDV), so compare each AMR run with its own
+  uniform meshes.
 
 ## Notes
 
@@ -91,4 +96,6 @@ regrids and the coarse-fine joins.
   `SEDOV_DTPLOT`, `SEDOV_FLUX`; `SEDOV_AMR=0` gives the fixed base mesh. See
   `job.lua`.
 - **MPI:** `NP=4 ./run-study.sh amr` splits the base into 8 blocks and runs
-  `mpirun -np 4 lmr-mpi-run`.
+  `mpirun -np 4 lmr-mpi-run`. On that base, two levels to t = 0.15 on 4 ranks
+  are bit-identical to shared memory at every snapshot (up to 3,669 blocks), and
+  1.9× faster than 20 threads (157 s against 294 s).
