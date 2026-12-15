@@ -1,0 +1,33 @@
+diff --git a/src/lmr/simcore_exchange.d b/src/lmr/simcore_exchange.d
+index 23af4597..7dd5022a 100644
+--- a/src/lmr/simcore_exchange.d
++++ b/src/lmr/simcore_exchange.d
+@@ -178,6 +178,11 @@ void exchange_ghost_cell_boundary_data(double t, int gtl, int ftl)
+             }
+         }
+     }
++    version(amr) {
++        // H10: refresh the proxies of AMR coarse-fine partners on other MPI ranks (src/lmr/amr/halo.d).
++        import lmr.amr.halo : amr_exchange_flow;
++        amr_exchange_flow();
++    }
+ } // end exchange_ghost_cell_boundary_data()
+ 
+ void exchange_ghost_cell_turbulent_viscosity()
+diff --git a/src/lmr/simcore_gasdynamic_step.d b/src/lmr/simcore_gasdynamic_step.d
+index b696b683..fde56517 100644
+--- a/src/lmr/simcore_gasdynamic_step.d
++++ b/src/lmr/simcore_gasdynamic_step.d
+@@ -1068,6 +1068,12 @@ void gasdynamic_explicit_increment_with_fixed_grid()
+                 }
+             } // end if viscous
+             //
++            version(amr) {
++                // H11: under MPI, AMR coarse-fine joins reflux here, once the fine fluxes of
++                // partners on other ranks have arrived (src/lmr/amr/halo.d).
++                import lmr.amr.halo : amr_exchange_fluxes;
++                amr_exchange_fluxes(gtl);
++            }
+             // Phase 13 LOCAL
+             try {
+                 foreach (i, blk; parallel(localFluidBlocksBySize,1)) {

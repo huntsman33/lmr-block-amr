@@ -22,8 +22,10 @@
  * use (geometry is not yet computed when boundary conditions are built). Each
  * effect reads only interior cells and faces of other blocks, never their
  * ghost cells, so the result does not depend on the order in which blocks
- * apply their boundary conditions. Shared memory only: the other blocks must
- * be local.
+ * apply their boundary conditions. Under MPI a partner on another rank is
+ * read through this rank's proxy of it, kept current by halo.d; the reflux
+ * then waits for the flux exchange (hook H11) instead of acting among the
+ * post-flux actions.
  *
  * The boundary condition itself keeps the type "exchange_using_mapped_cells",
  * so the core treats it as an exchange: the faces are reconstructed across,
@@ -53,6 +55,7 @@ import lmr.fvinterface;
 import lmr.globalconfig;
 import lmr.globaldata;
 import lmr.sfluidblock;
+import lmr.amr.halo : amrPartnerBlock;
 
 // --- Factories, called from the core factories (bc hooks) ---
 
@@ -100,15 +103,14 @@ private int[] otherFaces(JSONValue j)
 /// +1 for the east, north and top faces of a structured block; -1 for the others.
 int outwardSign(int face) { return (face % 2 == 1) ? 1 : -1; }
 
-/// The structured block with this id, which must be local.
+/// The structured block with this id: local, or this rank's proxy of a remote one (halo.d).
 SFluidBlock localStructuredBlock(int id, string who)
 {
-    if (id < 0 || id >= globalBlocks.length || globalBlocks[id] is null) {
-        throw new Error(format("%s: block %d is not available on this process " ~
-                               "(AMR coarse-fine joins are shared-memory only).", who, id));
+    auto sb = amrPartnerBlock(id);
+    if (sb is null) {
+        throw new Error(format("%s: block %d is neither on this process nor proxied here " ~
+                               "(coarse-fine joins across MPI ranks need a transient run).", who, id));
     }
-    auto sb = cast(SFluidBlock) globalBlocks[id];
-    if (sb is null) throw new Error(format("%s: block %d is not a structured fluid block.", who, id));
     return sb;
 }
 
@@ -595,6 +597,14 @@ public:
     override void apply_for_interface_structured_grid(double t, int gtl, int ftl, FVInterface f) {}
 
     override void apply_structured_grid(double t, int gtl, int ftl)
+    {
+        // Under MPI the fine fluxes of remote partners arrive later (hook H11), which refluxes.
+        if (GlobalConfig.in_mpi_context) return;
+        reflux(gtl);
+    }
+
+    /// Replace each coarse face flux by the area-weighted sum of the fine face fluxes.
+    void reflux(int gtl)
     {
         if (!ready) build();
         foreach (i, ref j; joins) {

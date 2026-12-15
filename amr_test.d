@@ -21,6 +21,7 @@ import lmr.amr.gridinterp;
 import lmr.amr.forest;
 import lmr.amr.simfiles : deepCopy;
 import lmr.amr.transfer;
+import lmr.amr.adapt : partitionBlocks;
 
 int failures = 0;
 
@@ -167,6 +168,18 @@ void testConserveGroup()
     check(fabs(E - grp.energy) < 1e-12 * grp.energy, format("total energy matches (%.3e relative)", (E - grp.energy) / grp.energy));
 }
 
+void testPartition()
+{
+    writeln("MPI partition of blocks");
+    size_t[] eq = new size_t[](10);
+    eq[] = 64;
+    check(partitionBlocks(eq, 4) == [0, 0, 1, 1, 1, 2, 2, 3, 3, 3], "equal blocks: contiguous, near-even runs");
+    check(partitionBlocks(eq, 1).all!(r => r == 0), "one rank: all on rank 0");
+    size_t[] uneven = [1000, 64, 64, 64];
+    auto r = partitionBlocks(uneven, 4);
+    check(r == [0, 1, 2, 3], "a big block still leaves every rank a block");
+}
+
 void testDeepCopy()
 {
     writeln("JSON deep copy");
@@ -185,6 +198,7 @@ int main()
     testForest();
     testConserveGroup();
     testDeepCopy();
+    testPartition();
     if (failures > 0) {
         writefln("%d test(s) failed", failures);
         return 1;
