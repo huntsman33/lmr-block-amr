@@ -37,6 +37,11 @@ struct AmrParams {
     string transfer = "linear";
     string joins = "conservative";
     int regridInterval = 10; // steps between in-loop regrids (transient runs); 0: none
+    // Load balance under MPI: leaves are spread over the ranks by cost (balance.enabled),
+    // in cell equivalents: cells, plus per prolonged ghost cell, restricted ghost cell
+    // and refluxed face (measured on the forward step: 0.12, 0.22 and 0.17); else by count.
+    bool balanceCost = true;
+    double costProlongGhost = 0.12, costRestrictGhost = 0.22, costRefluxFace = 0.17;
 
     void updateFromJSON(JSONValue j)
     {
@@ -55,6 +60,13 @@ struct AmrParams {
         if ("transfer" in j) transfer = j["transfer"].str;
         if ("joins" in j) joins = j["joins"].str;
         if ("regrid_interval" in j) regridInterval = to!int(j["regrid_interval"].integer);
+        if ("balance" in j && j["balance"].type == JSONType.object) {
+            auto b = j["balance"];
+            if ("enabled" in b) balanceCost = b["enabled"].type == JSONType.true_;
+            if ("prolong_ghost" in b) costProlongGhost = jsonDouble(b["prolong_ghost"]);
+            if ("restrict_ghost" in b) costRestrictGhost = jsonDouble(b["restrict_ghost"]);
+            if ("reflux_face" in b) costRefluxFace = jsonDouble(b["reflux_face"]);
+        }
     }
 
     JSONValue toJSON() const
@@ -72,6 +84,12 @@ struct AmrParams {
         j["transfer"] = transfer;
         j["joins"] = joins;
         j["regrid_interval"] = regridInterval;
+        JSONValue b = parseJSON("{}");
+        b["enabled"] = balanceCost;
+        b["prolong_ghost"] = costProlongGhost;
+        b["restrict_ghost"] = costRestrictGhost;
+        b["reflux_face"] = costRefluxFace;
+        j["balance"] = b;
         return j;
     }
 }
@@ -394,7 +412,7 @@ size_t[][] allNeighbourLists(const Forest F)
  * searched again. Lists are sorted, as allNeighbours returns them.
  */
 size_t[][] carryNeighbours(const Forest F, const Forest NF, const(size_t[])[] nbrs, const long[] keptFrom,
-                           out size_t nSearched)
+                           out size_t nSearched, bool[] searched = null)
 {
     immutable size_t n = NF.leaves.length;
     auto newOfOld = new long[](F.leaves.length);
@@ -414,8 +432,52 @@ size_t[][] carryNeighbours(const Forest F, const Forest NF, const(size_t[])[] nb
         }
         res[b] = NF.allNeighbours(b);
         ++nSearched;
+        if (searched !is null) searched[b] = true;
     }
     return res;
+}
+
+/**
+ * The work of leaf b of NF in a time step, in cell equivalents: its cells, plus
+ * its coarse-fine effects. A face with a coarser neighbour prolongs two layers of
+ * ghost cells; a face with finer neighbours restricts two layers and refluxes.
+ */
+double leafCost(const Forest NF, size_t b, const AmrParams P)
+{
+    const L = NF.leaves[b];
+    double cost = NF.cellsPerLeaf();
+    foreach (f; 0 .. 2 * NF.dim) {
+        auto nb = NF.faceNeighbours(b, f, -1);
+        if (nb.length == 0) continue;
+        double faceCells = 1.0;
+        foreach (d; 0 .. NF.dim) if (d != f / 2) faceCells *= NF.bs[d];
+        if (NF.leaves[nb[0]].level < L.level) {
+            cost += P.costProlongGhost * 2.0 * faceCells;
+        } else if (NF.leaves[nb[0]].level > L.level) {
+            cost += (P.costRestrictGhost * 2.0 + P.costRefluxFace) * faceCells;
+        }
+    }
+    return cost;
+}
+
+/**
+ * The costs of NF's leaves for the partition (cells alone if P.balanceCost is off).
+ * A leaf whose neighbours carried over unchanged (searched[b] false) keeps its old
+ * cost, oldCost[keptFrom[b]]: the same surroundings give the same joins.
+ */
+double[] leafCosts(const Forest NF, const AmrParams P, const double[] oldCost, const long[] keptFrom,
+                   const bool[] searched)
+{
+    auto cost = new double[](NF.leaves.length);
+    foreach (b; 0 .. NF.leaves.length) {
+        if (!P.balanceCost) { cost[b] = NF.cellsPerLeaf(); continue; }
+        if (oldCost !is null && keptFrom !is null && keptFrom[b] >= 0 && searched !is null && !searched[b]) {
+            cost[b] = oldCost[keptFrom[b]];
+        } else {
+            cost[b] = leafCost(NF, b, P);
+        }
+    }
+    return cost;
 }
 
 /// Runtime-config entries ("block_N") for every leaf of NF, in leaf order.
@@ -477,6 +539,12 @@ size_t loadSnapData(Root[] roots, JSONValue bj)
  * there are at least as many blocks as ranks.
  */
 int[] partitionBlocks(const size_t[] cells, int nranks)
+{
+    return partitionBlocks(cells.map!(c => cast(double) c).array, nranks);
+}
+
+/// The same, by any per-block cost.
+int[] partitionBlocks(const double[] cells, int nranks)
 {
     auto rank = new int[](cells.length);
     if (nranks <= 1 || cells.length == 0) return rank;

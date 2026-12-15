@@ -131,7 +131,8 @@ deepest level. A snapshot with leaf blocks needs in-loop AMR to restart from;
 Under **MPI**, run `lmr-mpi-run` as usual. The base needs at least as many
 blocks as ranks (the core gives every rank its base blocks from `mpimap`;
 `mpiDistributeBlocks{ntasks=N}` in the job spreads them); from the first regrid
-the leaves are spread over all ranks. A run with in-loop AMR may restart on the
+the leaves are spread over all ranks, in forest order, by cost (cells plus
+coarse-fine work; `balance = {enabled = false}` spreads them by count). A run with in-loop AMR may restart on the
 same number of ranks. `lmr-amr adapt` and `lmr-amr snapshot` take `--ranks=N`
 to write an `mpimap` for a fixed adapted mesh.
 
