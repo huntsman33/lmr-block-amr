@@ -33,7 +33,8 @@ bcDict = {
 makeFluidBlocks(bcDict, flowDict)
 
 -- STEP_NTASKS=n spreads the blocks over n MPI tasks (lmr-mpi-run); the default is one task per block.
--- In-loop AMR then spreads its leaves over the same tasks at every regrid.
+-- Optional with in-loop AMR, which spreads the base blocks over however many ranks run
+-- (when the mpimap does not fit them) and its leaves at every regrid.
 if os.getenv("STEP_NTASKS") then
    mpiDistributeBlocks{ntasks=tonumber(os.getenv("STEP_NTASKS")), dist="load-balance"}
 end

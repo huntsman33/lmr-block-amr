@@ -88,6 +88,7 @@ These are the subjects of Stages B–E.
   | `0004-amr-time-loop-hooks` | `timemarching.d`: set up in-loop AMR and restore an adapted snapshot on restart (H3), regrid at the top of the step (H4), write each snapshot's block layout (H5) |
   | `0005-amr-mpi-hooks` | under MPI: refresh the proxies of remote coarse-fine partners after each ghost-cell exchange (H10, `simcore_exchange.d`), and reflux once the remote fine fluxes are in (H11, explicit fixed-grid step) |
   | `0006-amr-post-processing-hook` | `FlowSolution` (`flowsolution.d`) reads an adapted snapshot with its own blocks, so `snapshot2vtk`, `extract-line`, `probe-flow` and the rest work on in-loop runs (H6) |
+  | `0007-amr-base-mpimap-hook` | `initLocalBlocks` (`init.d`): with in-loop AMR, a base-block `mpimap` that does not fit the number of MPI ranks gives way to the package's own spread, so runs start and restart on any number of ranks (H12) |
 
   An `lmr` without `WITH_AMR=1` rejects the conservative joins as an unknown effect type; use `lmr-amr adapt --joins=mapped` with it.
 
@@ -139,12 +140,14 @@ as if it had not stopped. The AMR thresholds (`f_refine`, `f_coarsen`,
 deepest level. A snapshot with leaf blocks needs in-loop AMR to restart from;
 `lmr run` without it says so.
 
-Under **MPI**, run `lmr-mpi-run` as usual. The base needs at least as many
-blocks as ranks (the core gives every rank its base blocks from `mpimap`;
-`mpiDistributeBlocks{ntasks=N}` in the job spreads them); from the first regrid
-the leaves are spread over all ranks, in forest order, by cost (cells plus
-coarse-fine work; `balance = {enabled = false}` spreads them by count). A run with in-loop AMR may restart on the
-same number of ranks. `lmr-amr adapt` and `lmr-amr snapshot` take `--ranks=N`
+Under **MPI**, run `lmr-mpi-run` on any number of ranks up to the number of
+base blocks: with in-loop AMR, an `mpimap` from prep that does not fit the
+number of ranks is replaced by a spread of the base blocks over them (hook H12),
+so no `mpiDistributeBlocks` is needed. From the first regrid the leaves are
+spread over all ranks, in forest order, by cost (cells plus coarse-fine work;
+`balance = {enabled = false}` spreads them by count). A run may restart on any
+number of ranks, or with `lmr run`: the snapshot's leaves are spread over the
+ranks of the new run. `lmr-amr adapt` and `lmr-amr snapshot` take `--ranks=N`
 to write an `mpimap` for a fixed adapted mesh.
 
 ```

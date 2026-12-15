@@ -7,6 +7,7 @@
  *   H4  amr_regrid_at_step_start()                 top of the time-stepping loop, before the
  *                                                  time-step size is chosen (R15)
  *   H5  amr_write_snapshot()                       writeSnapshotFiles_timemarching (timemarching.d)
+ *   H12 amr_base_mpimap()                          initLocalBlocks (init.d): the base blocks' MPI map
  *
  * Every regrid_interval steps the pressure-jump sensor is evaluated on the
  * live cells (across joins through the ghost cells, which hold the neighbours'
@@ -123,6 +124,45 @@ int amr_base_flow_snapshot(int snapshotStart)
                                    snapshotStart, snapshotStart));
     }
     return lmrCfg.initialFieldDir;
+}
+
+/**
+ * H12: the MPI map of the base blocks (lmrsim/mpimap, as its lines) for a run on
+ * nranks ranks. With in-loop AMR the leaves are spread over the ranks at every
+ * regrid, and on restart, so the base blocks only have to give every rank a start:
+ * a map that does not fit the number of ranks (from prep, or written for a run on
+ * another count) is replaced by a spread of the base blocks over the ranks
+ * (partitionBlocks, by cells). A map that fits, and any map without in-loop AMR,
+ * is returned as it is.
+ */
+string[] amr_base_mpimap(string[] lines, int nranks)
+{
+    if (!readSettings().active || GlobalConfig.nSolidBlocks > 0) return lines;
+    auto used = new bool[](nranks);
+    bool fits = true;
+    foreach (line; lines) {
+        auto content = line.strip();
+        if (content.length == 0 || content.startsWith("#")) continue;
+        auto tokens = content.split();
+        immutable int task = to!int(tokens[1]);
+        if (task < 0 || task >= nranks) { fits = false; break; }
+        used[task] = true;
+    }
+    if (fits && used.all) return lines;
+    size_t[] cells;
+    foreach (b; 0 .. GlobalConfig.nFluidBlocks) cells ~= (cast(FluidBlock) globalBlocks[b]).ncells_expected;
+    if (cells.length < nranks) {
+        throw new Exception(format("In-loop AMR on %d MPI ranks needs at least as many base blocks; there are %d. " ~
+                                   "Split the base grid into more blocks.", nranks, cells.length));
+    }
+    auto rank = partitionBlocks(cells, nranks);
+    if (GlobalConfig.is_master_task) {
+        writefln("AMR: lmrsim/mpimap does not fit %d MPI ranks; the %d base blocks are spread over them instead " ~
+                 "(the leaves are spread at every regrid and on restart).", nranks, cells.length);
+    }
+    string[] mapped = [format("# indx mpiTask (in-loop AMR, %d ranks)", nranks)];
+    foreach (b, r; rank) mapped ~= format("%4d %4d", b, r);
+    return mapped;
 }
 
 /// H3b: set up the runtime once the base blocks, their flow and exchanges are initialised.
