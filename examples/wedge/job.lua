@@ -47,6 +47,8 @@ config.amr = {
    f_refine = 0.1,
    f_coarsen = 0.05,
    buffer_blocks = 1,
+   -- WEDGE_CYCLES=n adapts in the loop (n cycles in one lmr run) instead of offline with lmr-amr.
+   steady_cycles = tonumber(os.getenv("WEDGE_CYCLES") or "0"),
 }
 
 config.flux_calculator = "ausmdv"

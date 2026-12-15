@@ -19,6 +19,14 @@ Runs go in `./study/` (or `$STUDY`), one at a time. `validate.py` samples the
 final snapshot with `lmr extract-line`, so it works on any block layout.
 Pass criteria (EILMER_AMR_PLAN.md Phase 2): β within 0.2°, plateaus within 1%.
 
+**In-loop adaptation (Stage D):** `WEDGE_CYCLES=2` at `lmr prep-sim` sets
+`config.amr.steady_cycles`, and a single `lmr run` then does both adapt cycles
+itself: 79 + 53 + 77 NK steps, with the offline result to every printed digit
+(EILMER_PATCH_AMR.md §12). `WEDGE_SPLIT=k` at `lmr prep-grid` splits each patch
+into k × k base blocks, for MPI (which needs at least as many base blocks as
+ranks): `WEDGE_SPLIT=2` gives 8, and `mpirun -np 4 lmrZ-mpi-run` runs the
+in-loop case 3× faster than one rank.
+
 ## Results (2026-12-15, e8d014b5 plus the mapped-cell gradient guard)
 
 All runs converge to a relative residual of 1e-10. AMR cycles restart from the

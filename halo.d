@@ -14,7 +14,8 @@
  *                               joined face, four layers of a fine block (the
  *                               coarse ghosts average them) and two of a coarse
  *                               block (the fine ghosts are prolonged from them);
- *   H11  amr_exchange_fluxes()  before the time derivatives: the fluxes of each
+ *   H11  amr_exchange_fluxes()  before the time derivatives (explicit step, and the
+ *                               Newton-Krylov residual): the fluxes of each
  *                               fine block's joined faces. Every coarse block
  *                               then refluxes; under MPI the reflux effect
  *                               waits for this instead of acting among the
@@ -502,7 +503,8 @@ bool amrHaveJoins()
 
 /**
  * Under MPI the reflux happens at hook H11, which sits in the explicit fixed-grid
- * time step only: with coarse-fine joins anywhere, other solvers are refused.
+ * time step and in the Newton-Krylov residual: with coarse-fine joins anywhere,
+ * other solvers and update schemes are refused.
  */
 void checkMpiScope(bool haveJoins)
 {
@@ -511,8 +513,10 @@ void checkMpiScope(bool haveJoins)
         MPI_Allreduce(MPI_IN_PLACE, &flag, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
         if (flag == 0) return;
         alias cfg = GlobalConfig;
+        if (cfg.solverMode == SolverMode.steady) return; // Newton-Krylov: H11 is in its residual
         if (cfg.solverMode != SolverMode.transient) {
-            throw new Exception("AMR coarse-fine joins under MPI need a transient (time-marching) run.");
+            throw new Exception("AMR coarse-fine joins under MPI need a transient (time-marching) or steady " ~
+                                "(Newton-Krylov) run.");
         }
         if (cfg.grid_motion != GridMotion.none) {
             throw new Exception("AMR coarse-fine joins under MPI need a fixed grid.");

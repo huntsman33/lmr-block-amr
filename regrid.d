@@ -182,6 +182,61 @@ void amr_regrid_at_step_start()
     rt.regridIfDue();
 }
 
+// --- Steady (Newton-Krylov) runs: hooks H7, and H5 for their snapshots ---
+
+/**
+ * H7a, at the top of a Newton-Krylov step: regrid if an adaptation cycle is due
+ * (the last step converged on this mesh, or the relative residual has fallen by
+ * steady_drop since the last regrid). Returns true if the blocks changed; the
+ * solver then sets up its workspace, preconditioner and residual again.
+ */
+bool amr_nk_regrid_if_due(int step, double relativeResidual)
+{
+    if (rt is null || !rt.steady) return false;
+    return rt.steadyRegridIfDue(step, relativeResidual);
+}
+
+/**
+ * H7b, at the stopping checks: the solution has converged on this mesh. Returns
+ * true (do not stop) while adaptation cycles remain: the next step regrids.
+ */
+bool amr_nk_converged(int step)
+{
+    if (rt is null || !rt.steady) return false;
+    return rt.steadyConverged(step);
+}
+
+/// H5 for Newton-Krylov snapshots: the block layout of snapshot iSnap, written at step `step`.
+void amr_nk_write_snapshot(int iSnap, int step)
+{
+    if (rt is null) return;
+    SimState.step = step;
+    rt.writeSnapshot(iSnap);
+}
+
+/**
+ * Newton-Krylov keeps its last total_snapshots snapshots, moving each down one
+ * place before writing a new last one. It renames the files of the current
+ * blocks, but with in-loop AMR each snapshot has its own blocks: move whole
+ * snapshot directories instead (grids and amr-forest.json go with them), and
+ * leave the last one empty for the new snapshot. Returns false (the solver's own
+ * shuffle) without in-loop AMR.
+ */
+bool amr_nk_shuffle_snapshots(int totalSnapshots)
+{
+    if (rt is null) return false;
+    if (GlobalConfig.is_master_task) {
+        foreach (i; 2 .. totalSnapshots + 1) {
+            auto to = snapshotDirectory(i - 1), from = snapshotDirectory(i);
+            if (exists(to)) rmdirRecurse(to);
+            if (exists(from)) rename(from, to);
+        }
+        mkdirRecurse(snapshotDirectory(totalSnapshots));
+    }
+    amrBarrier();
+    return true;
+}
+
 /// H5: per-snapshot block layout (leaf grids and the forest).
 void amr_write_snapshot(int tindx)
 {
@@ -217,9 +272,13 @@ private Settings readSettings()
     auto j = readJSON(fname);
     if (!("enabled" in j) || j["enabled"].type != JSONType.true_) return s;
     if ("mode" in j && j["mode"].str != "block") return s;
-    if (GlobalConfig.solverMode != SolverMode.transient) return s; // steady runs adapt offline (lmr-amr)
     s.params.updateFromJSON(j);
-    s.active = s.params.regridInterval > 0;
+    if (GlobalConfig.solverMode == SolverMode.transient) {
+        s.active = s.params.regridInterval > 0;
+    } else if (GlobalConfig.solverMode == SolverMode.steady) {
+        // Steady runs adapt in the loop only when asked to; otherwise offline (lmr-amr adapt).
+        s.active = s.params.steadyCycles > 0;
+    }
     return s;
 }
 
@@ -233,6 +292,11 @@ public:
     Root[] roots;
     Forest F;                // roots and the current leaves (F.leaves[i] is block i once haveLeaves)
     bool haveLeaves;         // false until the first regrid: the blocks are then the base blocks
+    // Steady (Newton-Krylov) runs: adaptation cycles, triggered by convergence or a residual drop.
+    bool steady;
+    int cyclesDone;
+    bool pendingRegrid;
+    double relAtLastRegrid = 1.0; // relative residual just after the last regrid (NaN: not yet known)
     OldBlock[] boxes;        // per current block: root, level, lo, nc
     int me, nranks = 1;      // this MPI rank and the number of ranks (0 and 1 in shared memory)
     int[] rankOf;            // MPI rank of each current block
@@ -265,6 +329,7 @@ public:
     {
         alias cfg = GlobalConfig;
         this.P = P;
+        steady = (cfg.solverMode == SolverMode.steady);
         dim = cfg.dimensions;
         foreach (d; 0 .. dim) bs[d] = P.blockSize[d];
         checkScope(snapshotStart);
@@ -317,9 +382,13 @@ public:
         if (snapshotStart > 0 && snapshotIsAdapted(snapshotStart)) restore(snapshotStart);
         if (cfg.is_master_task) startRegridLog(snapshotStart);
         if (cfg.is_master_task) {
+            string when = steady
+                ? format("%d steady cycles (on convergence%s)", P.steadyCycles,
+                         P.steadyDrop > 0 ? format(" or a residual drop of %g", P.steadyDrop) : "")
+                : format("regrid every %d steps", P.regridInterval);
             writefln("AMR: in-loop block refinement, %d base blocks, block_size %s, max_level %d, " ~
-                     "regrid every %d steps, sensor %s (refine > %g, coarsen < %g), buffer %d",
-                     roots.length, bs[0 .. dim], P.maxLevel, P.regridInterval, P.sensor,
+                     "%s, sensor %s (refine > %g, coarsen < %g), buffer %d",
+                     roots.length, bs[0 .. dim], P.maxLevel, when, P.sensor,
                      P.fRefine, P.fCoarsen, P.bufferBlocks);
         }
     }
@@ -351,6 +420,64 @@ public:
                      boxes.length * F.cellsPerLeaf(), nRegrids, nChanges, nCreated, nDropped,
                      secondsInRegrid);
         }
+    }
+
+    /// H7a: one adaptation cycle of a steady run, if due. Returns true if the blocks changed.
+    bool steadyRegridIfDue(int step, double rel)
+    {
+        if (isNaN(relAtLastRegrid)) relAtLastRegrid = rel; // the first step after a regrid sets the baseline
+        bool due = pendingRegrid;
+        if (!due && P.steadyDrop > 0.0 && cyclesDone < P.steadyCycles && rel <= P.steadyDrop * relAtLastRegrid) {
+            due = true;
+        }
+        if (!due) return false;
+        pendingRegrid = false;
+        ++cyclesDone;
+        SimState.step = step;
+        auto sw = StopWatch(AutoStart.yes);
+        immutable size_t before = boxes.length;
+        ++nRegrids;
+        immutable bool changed = regridOnce();
+        if (changed) resetJacobianStencils();
+        secondsInRegrid += sw.peek.total!"usecs" / 1.0e6;
+        if (GlobalConfig.is_master_task) {
+            std.file.append(buildPath(lmrCfg.simDir, "amr", "regrid.log"),
+                            format("%d %.10e %d %.4f\n", step, rel, boxes.length, secondsInRegrid));
+            writefln("AMR: steady cycle %d of %d at step %d (relative residual %.3e): %d -> %d blocks (%d cells), %.2f s",
+                     cyclesDone, P.steadyCycles, step, rel, before, boxes.length, boxes.length * F.cellsPerLeaf(),
+                     sw.peek.total!"usecs" / 1.0e6);
+        }
+        relAtLastRegrid = double.nan;
+        return changed;
+    }
+
+    /**
+     * The solver gathers each cell's Jacobian stencil by appending to its cell_list
+     * and face_list (FluidBlock.initialize_jacobian), and sets up the preconditioner
+     * again after a regrid: kept and reused blocks must start from empty lists, or
+     * their stencils come out doubled. Ghost cells gather lists too.
+     */
+    void resetJacobianStencils()
+    {
+        foreach (blk; localFluidBlocks) {
+            foreach (c; blk.cells) { c.cell_list.length = 0; c.face_list.length = 0; }
+            foreach (f; blk.faces) {
+                foreach (c; f.left_cells) { c.cell_list.length = 0; c.face_list.length = 0; }
+                foreach (c; f.right_cells) { c.cell_list.length = 0; c.face_list.length = 0; }
+            }
+        }
+    }
+
+    /// H7b: converged on this mesh. While cycles remain, regrid at the next step instead of stopping.
+    bool steadyConverged(int step)
+    {
+        if (cyclesDone >= P.steadyCycles) return false;
+        pendingRegrid = true;
+        if (GlobalConfig.is_master_task) {
+            writefln("AMR: converged on this mesh at step %d; adaptation cycle %d of %d follows.",
+                     step, cyclesDone + 1, P.steadyCycles);
+        }
+        return true;
     }
 
     /// One adaptation of the block set. Returns true if the blocks changed.
@@ -622,6 +749,10 @@ public:
         auto fj = readJSON(forestFile(tindx));
         string where = format("restart from snapshot %d", tindx);
         if (fj["dimensions"].integer != dim) throw new Exception(where ~ ": the snapshot has other dimensions.");
+        if (steady && "steady_cycles_done" in fj) {
+            cyclesDone = to!int(fj["steady_cycles_done"].integer);
+            relAtLastRegrid = double.nan;
+        }
         auto sbs = fj["block_size"].array;
         foreach (d; 0 .. dim) {
             if (sbs[d].integer != bs[d]) {
@@ -693,7 +824,8 @@ public:
     void startRegridLog(int snapshotStart)
     {
         auto logName = buildPath(lmrCfg.simDir, "amr", "regrid.log");
-        string text = format("# step time blocks seconds-in-regrid (cells per block: %d)\n", F.cellsPerLeaf());
+        string text = format("# step %s blocks seconds-in-regrid (cells per block: %d)\n",
+                             steady ? "relative-residual" : "time", F.cellsPerLeaf());
         if (snapshotStart > 0 && exists(forestFile(snapshotStart)) && exists(logName)) {
             immutable long restartStep = readJSON(forestFile(snapshotStart))["step"].integer;
             foreach (line; readText(logName).splitLines()) {
@@ -1196,7 +1328,7 @@ public:
         foreach (b; 0 .. cfg.nFluidBlocks) {
             no(cast(SFluidBlock) globalBlocks[b] is null, "unstructured blocks");
         }
-        if (P.regridInterval % cfg.cfl_count != 0) {
+        if (!steady && P.regridInterval % cfg.cfl_count != 0) {
             throw new Exception(format("config.amr.regrid_interval (%d) must be a multiple of cfl_count (%d), " ~
                                        "so that the time step is recomputed right after each regrid.",
                                        P.regridInterval, cfg.cfl_count));
@@ -1253,6 +1385,7 @@ public:
         fj["step"] = SimState.step;
         fj["nblocks"] = cast(long) boxes.length;
         fj["adapted"] = haveLeaves;
+        if (steady) fj["steady_cycles_done"] = cyclesDone;
         JSONValue[] leavesJ;
         if (haveLeaves) {
             foreach (L; F.leaves) leavesJ ~= JSONValue([cast(long) L.root, cast(long) L.level, L.idx[0], L.idx[1], L.idx[2]]);

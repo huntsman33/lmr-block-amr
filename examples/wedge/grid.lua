@@ -25,14 +25,17 @@ p5 = Vector3:new{x=-L,  y=L}
 quad0 = CoonsPatch:new{p00=p0, p10=p1, p11=p4, p01=p5}
 quad1 = CoonsPatch:new{p00=p1, p10=p2, p11=p3, p01=p4}
 
-registerFluidGrid{
-   grid = StructuredGrid:new{psurface=quad0, niv=N+1, njv=N+1},
-   fsTag = "initial",
-   bcTags = {west="inflow", north="outflow", south="wall"}
-}
-registerFluidGrid{
-   grid = StructuredGrid:new{psurface=quad1, niv=N+1, njv=N+1},
-   fsTag = "initial",
-   bcTags = {east="outflow", north="outflow", south="wall"}
-}
+-- WEDGE_SPLIT=k splits each patch into k x k blocks (for MPI runs, which need at least as
+-- many base blocks as ranks); the default keeps one block per patch.
+local split = tonumber(os.getenv("WEDGE_SPLIT") or "1")
+local function register(quad, tags)
+   local g = StructuredGrid:new{psurface=quad, niv=N+1, njv=N+1}
+   if split > 1 then
+      registerFluidGridArray{grid=g, nib=split, njb=split, fsTag="initial", bcTags=tags}
+   else
+      registerFluidGrid{grid=g, fsTag="initial", bcTags=tags}
+   end
+end
+register(quad0, {west="inflow", north="outflow", south="wall"})
+register(quad1, {east="outflow", north="outflow", south="wall"})
 identifyGridConnections()
