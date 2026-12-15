@@ -1,0 +1,18 @@
+diff --git a/src/lmr/init.d b/src/lmr/init.d
+index 4a2eb55c..217129ce 100644
+--- a/src/lmr/init.d
++++ b/src/lmr/init.d
+@@ -191,6 +191,13 @@ void initLocalBlocks()
+         int my_rank = cfg.mpi_rank_for_local_task;
+         cfg.mpi_rank_for_block.length = cfg.nFluidBlocks + cfg.nSolidBlocks ;
+         auto lines = readText(lmrCfg.mpimapFile).splitLines();
++        version(amr) {
++            // H12: with in-loop AMR, a map that does not fit the number of ranks (a restart on
++            // another count) gives way to the package's own spread of the base blocks
++            // (src/lmr/amr/regrid.d); the leaves are spread at every regrid and on restart.
++            import lmr.amr.regrid : amr_base_mpimap;
++            lines = amr_base_mpimap(lines, cfg.mpi_size);
++        }
+         foreach (line; lines) {
+             auto content = line.strip();
+             if (content.startsWith("#")) continue; // Skip comment

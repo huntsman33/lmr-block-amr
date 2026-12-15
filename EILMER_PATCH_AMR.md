@@ -53,6 +53,7 @@ The cost is refinement granularity, plus ghost-cell overhead, which grows as blo
 | H9 | `bc/ghost_cell_effect/ghost_cell.d`, `bc/boundary_flux_effect.d` (built in Stage B) | In the `default:` branch of `make_GCE_from_json` and `make_BFE_from_json`: ask the package for an AMR effect before reporting an unknown type. |
 | H10 | `simcore_exchange.d`, end of `exchange_ghost_cell_boundary_data` (built in Stage C) | `amr_exchange_flow`: under MPI, refresh this rank's proxies of the coarse-fine partners on other ranks. |
 | H11 | `simcore_gasdynamic_step.d`, explicit fixed-grid step, before the time derivatives (built in Stage C) | `amr_exchange_fluxes`: under MPI, bring the fine fluxes of remote joins over, then reflux every coarse face. |
+| H12 | `init.d`, `initLocalBlocks` (built in Stage C, `patches/0007`) | `amr_base_mpimap`: with in-loop AMR, a base-block `mpimap` that does not fit the number of MPI ranks is replaced by the package's own spread of the base blocks, so runs start and restart on any number of ranks. |
 | — | `makefile` (built in Stage B) | `WITH_AMR=1` adds `-version=amr` and the sources listed in `$(AMR_DIR)/amr_files.mk`. |
 
 - **Coarse-fine ghost cells and fluxes need H9.** The first plan was to append the package's own `GhostCellEffect` and `BoundaryFluxEffect` objects to the plain action lists of `BoundaryCondition`, with no hook. But the boundary conditions of a block are built from the runtime config as the block is constructed, and the effects a join needs are best named in that config (`lmr-amr` writes them, and later the regrid will). So the factories must know them. H9 is two five-line `version(amr)` blocks.
@@ -393,7 +394,6 @@ Base 80 to t = 0.5 (900 blocks, 58k cells at the end; 1374 steps): 1 rank 122 s,
 **Open:**
 - Regrid cost under MPI: what remains is spread over many phases, and the message exchanges mostly wait for the slowest rank; balancing the rank-local rebuild work would help more than trimming any one phase.
 - The partition counts blocks only; it ignores join costs and how much moves.
-- Restart on a different number of ranks needs a base `mpimap` for that count.
 - Coarse-fine joins under MPI with steady NK (Stage D, with H7 and the reflux in the NK residual) or with STS and implicit updates.
 - A larger 3D case (Sedov, Stage D) and a machine with more memory bandwidth for scaling.
 
@@ -402,3 +402,9 @@ Base 80 to t = 0.5 (900 blocks, 58k cells at the end; 1374 steps): 1 rank 122 s,
 - **Hook H6** (`patches/0006`, `post.d`): `FlowSolution` asks the package for the layout of the snapshot it reads. For an adapted snapshot it reads every leaf, with the leaf's grid from the snapshot directory, as a structured block of `block_size` cells, taking the per-block settings (such as `omegaz`) of its base block; the base layout is read as before. `snapshot2vtk`, `extract-line`, `probe-flow`, `slice-flow`, `compute-norms` and Lua's `FlowSolution` all go through it.
   - Check: on an in-loop forward-step run, `snapshot2vtk -a` writes a time series whose cell counts (4,032 to 32,256) and data ranges match `lmr-amr vtk` at every snapshot; `extract-line` on adapted snapshot 4 gives a file identical to the one through `lmr-amr snapshot`; runs without AMR are unchanged.
 - **`lmr-amr vtk`**, for a `lmr` without the hook: every snapshot (or `--snapshots=last|N,M,...`) as VTK XML structured grids (raw binary, 64-bit), with the fluid variables plus each block's AMR `level` and id, and one `amr.pvd` over all the snapshots. Four forward-step snapshots (1,011 block files) take 0.2 s and 13 MB.
+
+### Restart on a different number of ranks (done, 2026-12-15)
+
+- **The obstacle** was the core's start-up, not the restart: `initLocalBlocks` gives every rank its base blocks from `lmrsim/mpimap`, and aborts if the map names a rank beyond `-np` or leaves a rank without blocks. The restore itself already spreads the snapshot's leaves over however many ranks run.
+- **Hook H12** (`patches/0007`, `amr_base_mpimap` in `regrid.d`): with in-loop AMR, the map's lines pass through the package; one that does not fit the number of ranks is replaced, in memory, by a spread of the base blocks (`partitionBlocks`, by cells). A map that fits is kept, and runs without in-loop AMR are untouched. The base blocks only matter until the first regrid or the restore. With more ranks than base blocks, the run stops with a message asking for a finer split.
+- **Check** (forward step, base 40 in 15 blocks, t = 1): a 4-rank run stopped at step 600 and restarted on 2, 3, 4 and 8 ranks and with `lmr run` (threads). All five restarts are bit-identical to each other at every snapshot, and match the continuous run to the core's restart round-off (5.8e-11 of the range at the end), with the same leaves. Fresh starts on 3 and 6 ranks with a 4-rank `mpimap` are bit-identical to the 1-thread run; 16 ranks stop with the message; a fixed adapted mesh on 4 ranks keeps its own map and stays bit-identical to shared memory.
