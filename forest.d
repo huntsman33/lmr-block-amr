@@ -104,6 +104,19 @@ public:
         buildHash();
     }
 
+    /// A forest over the same roots and settings as `like`, sharing its point hash
+    /// (which depends on the roots alone, and is never changed once built).
+    this(const Forest like)
+    {
+        dim = like.dim;
+        maxLevel = like.maxLevel;
+        bs = like.bs;
+        roots = cast(Root[]) like.roots;
+        ptHash = cast(PtEntry[][long[3]]) like.ptHash;
+        hashTol = like.hashTol;
+        binSize = like.binSize;
+    }
+
     // --- Sizes and boxes, in fcu ---
 
     long fcuPerBaseCell() const { return 1L << maxLevel; }

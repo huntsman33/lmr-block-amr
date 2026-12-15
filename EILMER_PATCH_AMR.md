@@ -377,10 +377,16 @@ Base 80 to t = 0.5 (900 blocks, 58k cells at the end; 1374 steps): 1 rank 122 s,
 - **Both stop gaining beyond 4 workers on this machine,** with or without AMR: uniform 160 without AMR runs 36 s on 1 thread, 16 s on 4 and 13 s on 8.
 - **Regridding does not get faster with more ranks:** about 3.3 s (24 ms per regrid) at base 40 and 7.5 s (52 ms per regrid) at base 80, 13–15% of the run, when every face of every block was rebuilt under MPI. Every rank makes the global choice.
 - **Rebuilding only the changed faces** (as in shared memory) cuts the regrid under MPI by about a fifth: base 40, 3.4 → 2.6 s on 4 ranks (rank 0: 20 → 16 ms per regrid; boundaries 4.7 → 2.5 ms, geometry 1.6 → 0.6 ms); base 80, 7.6 → 6.2 s on 4 ranks and 7.3 → 6.1 s on 8. Wall times are unchanged within noise. The results stay bit-identical to shared memory, and the 4-rank restart is unchanged.
-- **What is left per regrid** (base 40, rank 0, 16 ms): the sensor with its ghost-cell exchange and the global leaf choice 6.3 ms; full-face set-up 2.9 ms and ghost geometry 1.9 ms (both exchange messages, so they include waiting for other ranks); boundaries 2.5 ms; stencils 1.7 ms.
+- **A cheaper leaf choice.** Every rank chose over the whole forest, and almost all of that time went into finding each leaf's neighbours (`allNeighbours`: lattice points on the leaf's boundary, hash lookups at every level, and point matching across roots): 3.3 ms for 504 leaves, 9.8 ms for 900. Now:
+  - the neighbour lists carry over from one regrid to the next (`carryNeighbours`): a kept leaf whose old neighbours all survive has the same neighbours, since they cover the same surroundings, so only leaves near a change are searched (for one refined leaf, 7 of 903, in 0.2 ms instead of 10 ms). The lists are re-sorted after renumbering, so they equal a fresh search exactly (a unit test checks this across a rotated root join);
+  - the same test, with ranks unchanged, tells the rebuild that none of a kept block's faces changed, which skips its per-face neighbour searches;
+  - a new forest shares the point hash of the old one (it depends on the roots alone): 0.1 ms instead of 1.4 ms.
+
+  The choice (neighbours and choice) now takes 1.4 ms per regrid at base 40 instead of about 4.5 ms; rank 0 spends 11.5 ms per regrid instead of 16. Regrid time over the run: base 40 on 4 ranks 2.6 → 1.8 s (wall 25.5 → 24.2 s); base 80 on 4 ranks 6.2 → 3.8 s (wall 48.4 → 45.3 s) and on 8 ranks 6.1 → 3.1 s (wall 48.7 → 44.0 s). Results stay bit-identical to shared memory and to Stage B.
+- **What is left per regrid** (base 40, 4 ranks, rank 0, 11.5 ms): full-face set-up 2.2 ms and ghost geometry 2.0 ms (both exchange messages, so they include waiting for other ranks); the ghost-cell exchange before the sensor 1.7 ms; stencils 1.4 ms; neighbour carry-over 1.2 ms; boundaries 1.1 ms; new blocks 1.0 ms; sensor 0.8 ms.
 
 **Open:**
-- Regrid cost under MPI: the leaf choice (whole forest on every rank) and the ghost-geometry exchange, which covers every join.
+- Regrid cost under MPI: the ghost-geometry exchange covers every join, not only the new ones.
 - The partition counts blocks only; it ignores join costs and how much moves.
 - Restart on a different number of ranks needs a base `mpimap` for that count.
 - Coarse-fine joins under MPI with steady NK (Stage D, with H7 and the reflux in the NK residual) or with STS and implicit updates.
