@@ -328,13 +328,22 @@ LeafChoice chooseLeaves(Forest F, OldSolution sol, const AmrParams P)
     return chooseLeavesFromSensor(F, smax, P);
 }
 
-/// The new leaf set from the largest sensor value on each current leaf.
-LeafChoice chooseLeavesFromSensor(Forest F, const double[] smax, const AmrParams P)
+/**
+ * The new leaf set from the largest sensor value on each current leaf. nbrs, if
+ * given, are the current leaves' neighbour lists (F.allNeighbours), e.g. carried
+ * over from the previous adaptation by carryNeighbours.
+ */
+LeafChoice chooseLeavesFromSensor(Forest F, const double[] smax, const AmrParams P, const(size_t[])[] nbrsIn = null)
 {
     LeafChoice c;
     immutable size_t n = F.leaves.length;
-    size_t[][] nbrs; nbrs.length = n;
-    foreach (i; 0 .. n) nbrs[i] = F.allNeighbours(i);
+    const(size_t[])[] nbrs;
+    if (nbrsIn !is null) {
+        if (nbrsIn.length != n) throw new Exception("chooseLeavesFromSensor: neighbour lists do not match the leaves.");
+        nbrs = nbrsIn;
+    } else {
+        nbrs = allNeighbourLists(F);
+    }
     auto prot = new bool[](n);
     foreach (i; 0 .. n) prot[i] = leafIsProtected(F, i, P);
     auto target = new int[](n);
@@ -368,6 +377,45 @@ LeafChoice chooseLeavesFromSensor(Forest F, const double[] smax, const AmrParams
     foreach (i; 0 .. n) if (target[i] > F.leaves[i].level) ++c.nrefined;
     c.leaves = applyTargets(F, target);
     return c;
+}
+
+/// Every leaf's neighbour list (F.allNeighbours).
+size_t[][] allNeighbourLists(const Forest F)
+{
+    auto nbrs = new size_t[][](F.leaves.length);
+    foreach (i; 0 .. F.leaves.length) nbrs[i] = F.allNeighbours(i);
+    return nbrs;
+}
+
+/**
+ * The neighbour lists of NF's leaves, from those of F's. NF leaf b that was F leaf
+ * keptFrom[b] (-1 if new) keeps its neighbours if all of them are still leaves:
+ * they cover the same surroundings, so no other leaf can touch it. The others are
+ * searched again. Lists are sorted, as allNeighbours returns them.
+ */
+size_t[][] carryNeighbours(const Forest F, const Forest NF, const(size_t[])[] nbrs, const long[] keptFrom,
+                           out size_t nSearched)
+{
+    immutable size_t n = NF.leaves.length;
+    auto newOfOld = new long[](F.leaves.length);
+    newOfOld[] = -1;
+    foreach (b; 0 .. n) if (keptFrom[b] >= 0) newOfOld[keptFrom[b]] = b;
+    auto res = new size_t[][](n);
+    nSearched = 0;
+    foreach (b; 0 .. n) {
+        if (keptFrom[b] >= 0) {
+            bool all = true;
+            foreach (m; nbrs[keptFrom[b]]) if (newOfOld[m] < 0) { all = false; break; }
+            if (all) {
+                res[b] = nbrs[keptFrom[b]].map!(m => cast(size_t) newOfOld[m]).array;
+                sort(res[b]);
+                continue;
+            }
+        }
+        res[b] = NF.allNeighbours(b);
+        ++nSearched;
+    }
+    return res;
 }
 
 /// Runtime-config entries ("block_N") for every leaf of NF, in leaf order.

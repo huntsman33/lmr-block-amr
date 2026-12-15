@@ -21,7 +21,7 @@ import lmr.amr.gridinterp;
 import lmr.amr.forest;
 import lmr.amr.simfiles : deepCopy;
 import lmr.amr.transfer;
-import lmr.amr.adapt : partitionBlocks;
+import lmr.amr.adapt : allNeighbourLists, carryNeighbours, partitionBlocks;
 
 int failures = 0;
 
@@ -143,6 +143,18 @@ void testForest()
     foreach (i, L; F2.leaves) { t2[i] = L.level; want[i] = (L.level == 1 && L.root == 1); }
     auto nc = coarsenFamilies(F2, t2, want, nb2);
     check(nc == 0, "coarsening root-1 children next to level-2 leaves is refused");
+
+    // Neighbour lists carried from F1 to F2 (sharing F1's point hash) equal a fresh search,
+    // across the rotated join, and leaves far from the change are not searched again.
+    auto F2s = new Forest(F1);
+    F2s.setLeaves(F2.leaves);
+    auto kept = new long[](F2s.leaves.length);
+    foreach (b, L; F2s.leaves) { auto p = F1.find(L); kept[b] = p ? cast(long) *p : -1; }
+    size_t searched;
+    auto carried = carryNeighbours(F1, F2s, nbrs, kept, searched);
+    check(carried == allNeighbourLists(F2s), "carried neighbour lists equal a fresh search");
+    check(searched < F2s.leaves.length, format("only leaves near the change searched: %d of %d",
+                                              searched, F2s.leaves.length));
 }
 
 void testConserveGroup()

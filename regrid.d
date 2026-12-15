@@ -194,6 +194,8 @@ public:
     OldBlock[] boxes;        // per current block: root, level, lo, nc
     int me, nranks = 1;      // this MPI rank and the number of ranks (0 and 1 in shared memory)
     int[] rankOf;            // MPI rank of each current block
+    const(size_t[])[] nbrs;  // neighbour lists of the current leaves (null until needed)
+    size_t nbrsSearched;     // leaves whose neighbours the last regrid searched again
     BCTemplates templates;
     FVCellIO cio;
     string[] vars;
@@ -305,6 +307,7 @@ public:
     {
         alias cfg = GlobalConfig;
         immutable size_t nOld = boxes.length;
+        nbrsSearched = 0;
         lap.reset(); lap.start();
         foreach (k; phaseOrder) phaseMs[k] = 0.0;
         // 1. Sensor on the live blocks. Fill the ghost cells first, so that the jumps
@@ -312,6 +315,7 @@ public:
         // same step have never been exchanged).
         exchange_ghost_cell_boundary_data(SimState.time, 0, 0);
         foreach (blk; parallel(localFluidBlocks, 1)) blk.applyPreReconAction(SimState.time, 0, 0);
+        mark("ghosts");
         foreach (b; boxes) { b.sensor = null; b.data = null; }
         foreach (blk; localFluidBlocks) boxes[blk.id].sensor.length = blk.cells.length;
         foreach (blk; parallel(localFluidBlocks, 1)) liveSensor(blk, boxes[blk.id].sensor);
@@ -321,25 +325,31 @@ public:
         auto sw = StopWatch(AutoStart.yes);
         auto smax = new double[](F.leaves.length);
         foreach (i, L; F.leaves) smax[i] = (ownerOfLeaf(i) == me) ? leafSensorMax(F, sol, L) : 0.0;
+        mark("sensor");
         amrAllreduceMax(smax);
-        auto choice = chooseLeavesFromSensor(F, smax, P);
+        mark("share");
+        if (nbrs is null) {
+            nbrs = allNeighbourLists(F);
+            mark("neighbours");
+        }
+        auto choice = chooseLeavesFromSensor(F, smax, P, nbrs);
         Leaf[] newLeaves = choice.leaves;
-        mark("sensor+choose");
+        mark("choose");
         scope(exit) {
             if (verbose && cfg.is_master_task) {
                 string phases;
                 foreach (k; phaseOrder) if (phaseMs[k] > 0.05) phases ~= format(" %s %.1f", k, phaseMs[k]);
                 writefln("AMR regrid step %d: %d -> %d blocks; flagged %d, buffer %d, balance %d, " ~
-                         "refined %d, coarsened %d families; total %.1f ms:%s",
+                         "refined %d, coarsened %d families; neighbours searched %d; total %.1f ms:%s",
                          SimState.step, nOld, newLeaves.length, choice.nflagged, choice.nbuffer, choice.nbalance,
-                         choice.nrefined, choice.ncoarsened, sw.peek.total!"usecs" / 1.0e3, phases);
+                         choice.nrefined, choice.ncoarsened, nbrsSearched, sw.peek.total!"usecs" / 1.0e3, phases);
             }
         }
         if (haveLeaves && newLeaves == F.leaves) return false;
         if (newLeaves.length > P.maxBlocks) {
             throw new Exception(format("AMR: %d blocks would exceed max_blocks=%d", newLeaves.length, P.maxBlocks));
         }
-        auto NF = new Forest(dim, P.maxLevel, bs, roots);
+        auto NF = new Forest(F); // same roots: shares the point hash
         NF.setLeaves(newLeaves);
         immutable size_t n = newLeaves.length;
         // 3. Ranks of the new leaves, and which current blocks survive as new leaves.
@@ -451,7 +461,7 @@ public:
         // 6. Rebuild the core's block set (boundary conditions are made per face, as needed).
         rebuildBlocks(NF, keptFrom, newRank, globalBlocks.dup, newGrids, newData, newU0);
         // 7. The runtime's own view of the new blocks.
-        adopt(NF, newRank);
+        adopt(NF, newRank, keptFrom);
         nCreated += n - nKept;
         nDropped += nOld - nKept;
         ++nChanges;
@@ -509,9 +519,17 @@ public:
         return u0;
     }
 
-    /// Make NF the current forest, once the core's blocks match it.
-    void adopt(Forest NF, int[] newRank)
+    /// Make NF the current forest, once the core's blocks match it. keptFrom (null if
+    /// unknown) lets the neighbour lists carry over to NF.
+    void adopt(Forest NF, int[] newRank, const long[] keptFrom)
     {
+        // Until the first regrid the blocks are not F's leaves, so keptFrom does not index them.
+        if (keptFrom !is null && haveLeaves && nbrs !is null) {
+            nbrs = carryNeighbours(F, NF, nbrs, keptFrom, nbrsSearched);
+            mark("neighbours");
+        } else {
+            nbrs = null;
+        }
         OldBlock[] newBoxes;
         foreach (n, L; NF.leaves) {
             auto ob = new OldBlock();
@@ -560,7 +578,7 @@ public:
                                            where, L.level, P.maxLevel));
             }
         }
-        auto NF = new Forest(dim, P.maxLevel, bs, roots);
+        auto NF = new Forest(F); // same roots: shares the point hash
         NF.setLeaves(leaves);
         auto fileVars = readFluidVariables(lmrCfg.simDir);
         if (fileVars != vars) {
@@ -589,7 +607,7 @@ public:
         auto keptFrom = new long[](n);
         keptFrom[] = -1;
         rebuildBlocks(NF, keptFrom, newRank, globalBlocks.dup, newGrids, newData, new double[][][](n));
-        adopt(NF, newRank);
+        adopt(NF, newRank, null);
         if (cfg.is_master_task) {
             writefln("AMR: restored the %d blocks (%d cells, up to level %d) of snapshot %d in %.2f s",
                      n, n * ncells, leaves.map!(L => L.level).maxElement, tindx, sw.peek.total!"usecs" / 1.0e6);
@@ -804,9 +822,23 @@ public:
         auto newIdOfOld = new long[](oldGlobal.length);
         newIdOfOld[] = -1;
         foreach (b; 0 .. n) if (keptFrom[b] >= 0) newIdOfOld[keptFrom[b]] = b;
+        // A kept block whose old neighbours all survive, on the same ranks, has the same
+        // surroundings: no face changed, and the per-face searches are not needed.
+        bool quiet(size_t b)
+        {
+            if (!haveLeaves || nbrs is null) return false;
+            foreach (m; nbrs[keptFrom[b]]) {
+                if (newIdOfOld[m] < 0 || rankOf[m] != newRank[newIdOfOld[m]]) return false;
+            }
+            return true;
+        }
         foreach (b; 0 .. n) {
             if (!keepsHere(b)) continue;
             auto blk = cast(SFluidBlock) globalBlocks[b];
+            if (quiet(b)) {
+                foreach (f; 0 .. 2 * dim) renumberPartners(blk.bc[f], newIdOfOld);
+                continue;
+            }
             foreach (f; 0 .. 2 * dim) {
                 if (faceChanged(to!size_t(keptFrom[b]), b, NF, f) || neighbourMoved(b, f, NF, keptFrom, newRank)) {
                     newBCs ~= replaceBC(blk, f, faceBC(NF, b, f));
