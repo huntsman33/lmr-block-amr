@@ -63,6 +63,10 @@ import core.time : MonoTime;
 
 enum EffectKind { prolong, restrict, reflux }
 __gshared bool amrTimeEffects;
+
+/// True while a subcycled step (subcycle.d, hook H8) is in progress: coarse faces then keep
+/// their own fluxes, and the flux registers below correct the coarse cells afterwards.
+__gshared bool amrSubcycleActive;
 shared long[3] amrEffectNs;
 shared long[3] amrEffectItems;
 
@@ -618,8 +622,70 @@ public:
     override void apply_structured_grid(double t, int gtl, int ftl)
     {
         // Under MPI the fine fluxes of remote partners arrive later (hook H11), which refluxes.
-        if (GlobalConfig.in_mpi_context) return;
+        if (GlobalConfig.in_mpi_context || (amrSubcycleActive && deferred)) return;
         reflux(gtl);
+    }
+
+    /// Subcycling: the fine partners step with a smaller time step than this block, so the
+    /// join is corrected from the flux registers after the step instead of refluxed now.
+    bool deferred;
+
+    // --- Flux registers for subcycling (subcycle.d) ---
+    // Over one step of the coarse level, cInt holds the time integral of each coarse
+    // face's flux times its area, and fInt that of the fine faces covering it (over the
+    // fine substeps). correct() then puts the difference into the coarse cells, so
+    // what left the fine cells is what entered the coarse ones.
+
+    /// The coarse block's cells that correct() changes.
+    FluidFVCell[] correctedCells()
+    {
+        if (!ready) build();
+        FluidFVCell[] cells;
+        foreach (ref j; joins) cells ~= cellBehind(cast(SFluidBlock) blk, which_boundary, j.coarse, 0);
+        return cells;
+    }
+
+    void clearRegisters()
+    {
+        if (!ready) build();
+        immutable size_t nq = joins.length ? joins[0].coarse.F.length : 0;
+        if (cInt.length != joins.length) { cInt.length = joins.length; fInt.length = joins.length; }
+        foreach (i; 0 .. joins.length) {
+            cInt[i].length = nq; fInt[i].length = nq;
+            cInt[i][] = to!number(0.0); fInt[i][] = to!number(0.0);
+        }
+    }
+
+    /// Add w times the coarse faces' fluxes (w: the stage's weight times the coarse time step).
+    void recordCoarse(int gtl, double w)
+    {
+        foreach (i, ref j; joins) {
+            number wa = w * j.coarse.area[gtl];
+            foreach (q; 0 .. cInt[i].length) cInt[i][q] += wa * j.coarse.F[q];
+        }
+    }
+
+    /// Add w times the fine faces' fluxes (w: the stage's weight times the fine time step).
+    void recordFine(int gtl, double w)
+    {
+        foreach (i, ref j; joins) {
+            foreach (k, ff; j.fine) {
+                number wa = w * sign[i][k] * ff.area[gtl];
+                foreach (q; 0 .. fInt[i].length) fInt[i][q] += wa * ff.F[q];
+            }
+        }
+    }
+
+    /// Put the difference of the integrated fluxes into U[0] of the coarse cells (not decoded).
+    void correct(int gtl)
+    {
+        immutable double s = outwardSign(which_boundary);
+        foreach (i, ref j; joins) {
+            auto c = cellBehind(cast(SFluidBlock) blk, which_boundary, j.coarse, 0);
+            number vinv = 1.0 / c.volume[gtl];
+            auto U = c.U[0];
+            foreach (q; 0 .. cInt[i].length) U[q] -= s * (fInt[i][q] - cInt[i][q]) * vinv;
+        }
     }
 
     /// Replace each coarse face flux by the area-weighted sum of the fine face fluxes.
@@ -643,6 +709,7 @@ private:
     bool ready;
     JoinFace[] joins;
     double[][] sign; // +1 where the fine face normal points the same way as the coarse one
+    number[][] cInt, fInt; // flux registers (subcycling), per join and conserved quantity
 
     void build()
     {

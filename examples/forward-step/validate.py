@@ -165,6 +165,9 @@ class Run:
             for i, (st, cells) in enumerate(rows):
                 nxt = rows[i + 1][0] if i + 1 < len(rows) else steps
                 cs += cells * max(0, nxt - st)
+            cfile = os.path.join(self.case, "lmrsim/amr/cellsteps.txt")
+            if os.path.exists(cfile):  # subcycled: the runtime's count per level
+                cs = sum(int(l.split()[2]) for l in open(cfile) if not l.startswith("#"))
             cells_end = rows[-1][1] if rows else 0
             peak = max(c for _, c in rows) if rows else 0
         else:

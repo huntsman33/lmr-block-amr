@@ -172,7 +172,24 @@ void amr_initialise(JSONValue cfgData, int snapshotStart)
     amrSetUpStaticHalos(cfgData);
     auto s = readSettings();
     if (!s.active) return;
+    if (s.params.subcycle) {
+        import lmr.amr.subcycle : checkSubcycleScope;
+        checkSubcycleScope();
+    }
     rt = new AmrRuntime(s.params, cfgData, snapshotStart);
+}
+
+/// Subcycling (subcycle.d) is on for this run.
+bool amr_subcycle_enabled() { return rt !is null && !rt.steady && rt.P.subcycle; }
+
+/// The finest level allowed (config.amr.max_level).
+int amr_subcycle_max_level() { return (rt is null) ? 0 : rt.P.maxLevel; }
+
+/// The AMR level of block id (0 before the first regrid, when the blocks are the base blocks).
+int amr_block_level(int id)
+{
+    if (rt is null || !rt.haveLeaves) return 0;
+    return rt.boxes[id].level;
 }
 
 /// H4: regrid if due. Called at the top of each step, before the time-step size is chosen.
@@ -395,11 +412,21 @@ public:
 
     MonoTime loopStart;
     bool loopStarted;
+    long finestSinceRegrid;  // subcycling: substeps of the finest level since the last regrid
 
     void regridIfDue()
     {
         if (!loopStarted) { loopStart = MonoTime.currTime; loopStarted = true; }
-        if (SimState.step % P.regridInterval != 0) return;
+        if (P.subcycle) {
+            // With subcycling the interval counts substeps of the finest level (those of the
+            // step just taken), so that features move as far between regrids as without it.
+            import lmr.amr.subcycle : amr_subcycle_finest_substeps;
+            if (SimState.step > 0) finestSinceRegrid += amr_subcycle_finest_substeps();
+            if (SimState.step > 0 && finestSinceRegrid < P.regridInterval) return;
+            finestSinceRegrid = 0;
+        } else if (SimState.step % P.regridInterval != 0) {
+            return;
+        }
         auto sw = StopWatch(AutoStart.yes);
         // At the start, repeat so that features in the initial state reach the finest level.
         immutable int passes = (SimState.step == 0) ? max(1, P.maxLevel) : 1;
@@ -414,7 +441,7 @@ public:
                             format("%d %.10e %d %.4f\n", SimState.step, SimState.time, boxes.length,
                                    secondsInRegrid));
         }
-        if (SimState.step % (P.regridInterval * 100) == 0 && GlobalConfig.is_master_task) {
+        if (nRegrids % 100 == 0 && GlobalConfig.is_master_task) {
             writefln("AMR: step %d, %d blocks (%d cells); %d regrids, %d changed the mesh " ~
                      "(+%d / -%d blocks), %.1f s in regrid", SimState.step, boxes.length,
                      boxes.length * F.cellsPerLeaf(), nRegrids, nChanges, nCreated, nDropped,
@@ -1362,6 +1389,16 @@ public:
 
     void writeSnapshot(int tindx)
     {
+        {
+            // Subcycled runs: the true cell-steps per level so far (regrid.log alone would
+            // count every block at every coarse step).
+            import lmr.amr.subcycle : subcycleSubsteps, subcycleCellSteps;
+            if (subcycleSubsteps.length && GlobalConfig.is_master_task) {
+                auto f = File(buildPath(lmrCfg.simDir, "amr", "cellsteps.txt"), "w");
+                f.writefln("# subcycled run at step %d: level substeps cell-steps", SimState.step);
+                foreach (L; 0 .. subcycleSubsteps.length) f.writefln("%d %d %d", L, subcycleSubsteps[L], subcycleCellSteps[L]);
+            }
+        }
         if (verbose && loopStarted) {
             // Per rank: time in the loop, in regrids, and in each kind of coarse-fine effect.
             immutable double loop = (MonoTime.currTime - loopStart).total!"usecs" / 1.0e6;
@@ -1370,6 +1407,18 @@ public:
                      localFluidBlocks.length, loop, secondsInRegrid,
                      amrEffectNs[0] / 1.0e9, amrEffectItems[0], amrEffectNs[1] / 1.0e9, amrEffectItems[1],
                      amrEffectNs[2] / 1.0e9, amrEffectItems[2]);
+            import lmr.amr.subcycle : subcycleSeconds, subcycleSubsteps, subcycleCellSteps,
+                subcycleSetUpSeconds, subcycleStepSeconds, subcycleCorrectSeconds, plainSteps,
+                subcycledSteps;
+            if (subcycleSeconds.length) {
+                writefln("AMR subcycling: %d steps subcycled and %d plain; %.2f s in the subcycled ones " ~
+                         "(set-up %.2f s, corrections %.2f s)", subcycledSteps, plainSteps, subcycleStepSeconds,
+                         subcycleSetUpSeconds, subcycleCorrectSeconds);
+            }
+            foreach (L; 0 .. subcycleSeconds.length) {
+                writefln("AMR subcycling, level %d: %d substeps, %d cell-steps, %.2f s", L,
+                         subcycleSubsteps[L], subcycleCellSteps[L], subcycleSeconds[L]);
+            }
         }
         foreach (blk; localFluidBlocks) {
             auto sb = cast(SFluidBlock) blk;

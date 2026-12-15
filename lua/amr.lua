@@ -48,7 +48,7 @@ amr.defaults = {
    buffer_blocks = 1,
    protect_patches = {},
    max_blocks = 100000,
-   subcycle = false,
+   subcycle = false,       -- transient, shared memory: let levels step with their own time step where it pays
    balance = {enabled = true}, -- MPI: spread leaves by cost (cells + coarse-fine work), not by count
 }
 

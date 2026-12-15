@@ -362,6 +362,12 @@ private void unpackFlowState(FlowState* fs, const double[] buf, ref size_t i)
 /// H10: refresh the proxies' cells next to the joins (end of exchange_ghost_cell_boundary_data).
 void amr_exchange_flow()
 {
+    import lmr.amr.coarsefine : amrSubcycleActive;
+    if (amrSubcycleActive) {
+        // Subcycling (H8): coarser partners hold their state interpolated to this stage's time.
+        import lmr.amr.subcycle : amr_subcycle_interpolate;
+        amr_subcycle_interpolate();
+    }
     version(mpi_parallel) {
         if (!haloReady || peers.length == 0) return;
         auto rq = new MPI_Request[](2 * peers.length);
@@ -388,6 +394,14 @@ void amr_exchange_flow()
 /// convective and viscous fluxes and their boundary actions are done.
 void amr_exchange_fluxes(int gtl)
 {
+    import lmr.amr.coarsefine : amrSubcycleActive;
+    if (amrSubcycleActive) {
+        // Subcycling (H8): record the stage's fluxes through the joins; the coarse cells are
+        // corrected once the finer level has caught up.
+        import lmr.amr.subcycle : amr_subcycle_record;
+        amr_subcycle_record(gtl);
+        return;
+    }
     version(mpi_parallel) {
         if (!GlobalConfig.in_mpi_context) return;
         if (haloReady && peers.length > 0) {

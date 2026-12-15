@@ -9,7 +9,8 @@
 -- Environment: SEDOV_AMR (1: AMR, 0: fixed mesh), SEDOV_LEVELS (2), SEDOV_FREFINE
 -- (0.1), SEDOV_FCOARSEN (0.05), SEDOV_REGRID (10), SEDOV_BS (4: cells per leaf side;
 -- 8 refines a shell about twice as thick for the same accuracy),
--- SEDOV_CFL (0.5), SEDOV_TEND (0.5), SEDOV_DTPLOT (0.05), SEDOV_FLUX (ausmdv).
+-- SEDOV_CFL (0.5), SEDOV_TEND (0.5), SEDOV_DTPLOT (0.05), SEDOV_FLUX (ausmdv),
+-- SEDOV_SUBCYCLE (0; 1: each level steps with its own time step).
 require 'amr'
 
 config.solver_mode = "transient"
@@ -44,6 +45,9 @@ config.dt_init = 1.0e-7
 -- let the CFL condition alone set it.
 config.dt_max = 1.0
 config.dt_plot = tonumber(os.getenv("SEDOV_DTPLOT") or "0.05")
+-- No history cells: push the history time past the end. lmr collects garbage at every
+-- history time (default every 1e-3), and on a large heap each collection takes up to a second.
+config.dt_history = 10.0 * config.max_time
 
 local bs = tonumber(os.getenv("SEDOV_BS") or "4")
 config.amr = {
@@ -56,4 +60,5 @@ config.amr = {
    f_coarsen = tonumber(os.getenv("SEDOV_FCOARSEN") or "0.05"),
    buffer_blocks = 1,
    regrid_interval = tonumber(os.getenv("SEDOV_REGRID") or "10"),
+   subcycle = (os.getenv("SEDOV_SUBCYCLE") or "0") == "1",
 }

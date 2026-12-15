@@ -19,6 +19,9 @@ local t_ref = 1.0 / a_inf   -- L / a_inf, with L = 1 m
 local t_end = tonumber(os.getenv("STEP_TEND") or "4")
 config.max_time = t_end * t_ref
 config.dt_plot = tonumber(os.getenv("STEP_DTPLOT") or "0.1") * t_ref
+-- No history cells: push the history time past the end. lmr collects garbage at every
+-- history time (default every 1e-3), and on a large heap each collection takes up to a second.
+config.dt_history = 10.0 * config.max_time
 config.max_step = 10000000
 config.cfl_value = 0.5
 config.flux_calculator = "ausmdv"
@@ -41,6 +44,7 @@ end
 
 -- In-loop block AMR (base STEP_N = 40, two levels: the finest level is 160 per unit).
 -- STEP_AMR=0 runs the mesh as it is.
+-- STEP_SUBCYCLE=1 lets each level step with its own time step (subcycling).
 config.amr = {
    enabled = (os.getenv("STEP_AMR") or "1") == "1",
    mode = "block",
@@ -51,4 +55,5 @@ config.amr = {
    f_coarsen = tonumber(os.getenv("STEP_FCOARSEN") or "0.05"),
    buffer_blocks = 1,
    regrid_interval = tonumber(os.getenv("STEP_REGRID") or "10"),
+   subcycle = (os.getenv("STEP_SUBCYCLE") or "0") == "1",
 }

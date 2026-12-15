@@ -12,7 +12,7 @@ core only through a few essential hooks. The design is in
 [EILMER_AMR_PLAN.md](EILMER_AMR_PLAN.md) holds the requirements, taken from an
 OpenFOAM AMR study, and an earlier cell-based design.
 
-## Status: Stages A–D done
+## Status: Stages A–D done; Stage E under way
 
 Stage B, all inside `lmr` built with `WITH_AMR=1` (see Requirements):
 1. **Conservative coarse-fine joins:** prolongation into fine ghost cells,
@@ -47,6 +47,10 @@ Stage D also took the transient in-loop AMR to **3D** (the Sedov blast): two
 levels on a 32³ base reproduce uniform 128³ with 16.5× fewer cell-steps and
 6.7× less wall time, and 4 MPI ranks are bit-identical to shared memory.
 
+Stage E so far: **subcycling** (hook H8). With `config.amr.subcycle = true`,
+each level of a transient run steps with its own time step where that saves
+work, and stays conservative to round-off.
+
 Stage A, offline steady adaptation: `lmr-amr adapt` runs between steady Newton–Krylov solves:
 1. converge on the base mesh;
 2. `lmr-amr adapt` refines and coarsens whole blocks and writes a new simulation directory;
@@ -79,6 +83,7 @@ Limitations:
 - Structured base blocks only.
 - Curved-boundary snapping is 2D only.
 - In-loop runs do not support history cells, loads, solid blocks or moving grids.
+- Subcycling runs in shared memory only.
 
 These are the subjects of Stages B–E.
 
@@ -104,6 +109,8 @@ These are the subjects of Stages B–E.
   | `0006-amr-post-processing-hook` | `FlowSolution` (`flowsolution.d`) reads an adapted snapshot with its own blocks, so `snapshot2vtk`, `extract-line`, `probe-flow` and the rest work on in-loop runs (H6) |
   | `0007-amr-base-mpimap-hook` | `initLocalBlocks` (`init.d`): with in-loop AMR, a base-block `mpimap` that does not fit the number of MPI ranks gives way to the package's own spread, so runs start and restart on any number of ranks (H12) |
   | `0008-amr-newton-krylov-hooks` | `newtonkrylovsolver.d`: set-up and restart (H3), regrid when a cycle is due and start the new mesh afresh (H7), regrid instead of stopping while cycles remain (H7), each snapshot's block layout and whole-directory snapshot rotation (H5), and the MPI reflux in the residual (H11) |
+
+  | `0009-amr-subcycling-hook` | `timemarching.d`: with subcycling, the AMR driver chooses the coarse time step and steps each level itself (H8) |
 
   An `lmr` without `WITH_AMR=1` rejects the conservative joins as an unknown effect type; use `lmr-amr adapt --joins=mapped` with it.
 
@@ -169,6 +176,16 @@ to write an `mpimap` for a fixed adapted mesh.
 mpirun -np 4 lmr-mpi-run
 ```
 
+**Subcycling** (`subcycle = true`, transient runs in shared memory with an
+explicit scheme) lets coarse levels take longer steps than fine ones. Every
+`cfl_count` steps the runtime picks, for each level, one or two substeps per
+step of the level above, so as to do the least work per unit of simulated time;
+plain stepping is one of the choices, so subcycling is used only where it pays.
+The gain is at most the inverse of the finest level's share of the cell-steps:
+on the Mach 3 step it saved 2% of the cell-steps with two levels and 14% with
+three, at the same accuracy. `regrid_interval` then counts substeps of the
+finest level.
+
 For a **steady** run, either adapt in the loop, with `steady_cycles` in
 `config.amr`, in one run:
 
@@ -198,7 +215,7 @@ For steady runs on fine structured meshes, set `config.epsilon_van_albada = 1.0e
 |---|---|
 | `lmramr.d`, `forest.d`, `gridinterp.d`, `transfer.d`, `simfiles.d` | `lmr-amr` (D) |
 | `adapt.d` | the adaptation core shared by `lmr-amr` and `lmr`: leaf choice, child grids, leaf boundary conditions |
-| `coarsefine.d`, `halo.d`, `regrid.d`, `post.d`, `amr_files.mk` | the AMR runtime compiled into `lmr` (`WITH_AMR=1`): conservative coarse-fine joins, their MPI halo, in-loop regrid and restart, and post-processing of adapted snapshots |
+| `coarsefine.d`, `halo.d`, `regrid.d`, `subcycle.d`, `post.d`, `amr_files.mk` | the AMR runtime compiled into `lmr` (`WITH_AMR=1`): conservative coarse-fine joins, their MPI halo, in-loop regrid and restart, subcycling, and post-processing of adapted snapshots |
 | `lua/amr.lua` | prep-time module (`config.amr`, curved-boundary data) |
 | `examples/` | wedge, cone and sphere (steady), forward step and Sedov blast (transient) validation studies |
 | `amr_test.d` | unit tests (`make test`) |
