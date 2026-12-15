@@ -196,6 +196,8 @@ public:
     int[] rankOf;            // MPI rank of each current block
     const(size_t[])[] nbrs;  // neighbour lists of the current leaves (null until needed)
     size_t nbrsSearched;     // leaves whose neighbours the last regrid searched again
+    size_t geomJoins, geomJoinsAll; // full-face joins of this rank whose ghost geometry the last regrid copied, of all
+    bool geomAll;            // LMR_AMR_GEOM_ALL=1: copy the ghost geometry of every join (for comparison)
     BCTemplates templates;
     FVCellIO cio;
     string[] vars;
@@ -257,6 +259,7 @@ public:
         cio = createFVCellIO(FieldVarsType.fluid, vars);
         vi = VarIndex(vars);
         verbose = environment.get("LMR_AMR_VERBOSE", "0") == "1";
+        geomAll = environment.get("LMR_AMR_GEOM_ALL", "0") == "1";
         // A work directory per rank (grids of new blocks pass through files).
         auto workTop = buildPath(lmrCfg.simDir, "amr", "work");
         if (cfg.is_master_task) {
@@ -340,9 +343,11 @@ public:
                 string phases;
                 foreach (k; phaseOrder) if (phaseMs[k] > 0.05) phases ~= format(" %s %.1f", k, phaseMs[k]);
                 writefln("AMR regrid step %d: %d -> %d blocks; flagged %d, buffer %d, balance %d, " ~
-                         "refined %d, coarsened %d families; neighbours searched %d; total %.1f ms:%s",
+                         "refined %d, coarsened %d families; neighbours searched %d; ghost geometry %d of %d joins; " ~
+                         "total %.1f ms:%s",
                          SimState.step, nOld, newLeaves.length, choice.nflagged, choice.nbuffer, choice.nbalance,
-                         choice.nrefined, choice.ncoarsened, nbrsSearched, sw.peek.total!"usecs" / 1.0e3, phases);
+                         choice.nrefined, choice.ncoarsened, nbrsSearched, geomJoins, geomJoinsAll,
+                         sw.peek.total!"usecs" / 1.0e3, phases);
             }
         }
         if (haveLeaves && newLeaves == F.leaves) return false;
@@ -824,9 +829,12 @@ public:
         foreach (b; 0 .. n) if (keptFrom[b] >= 0) newIdOfOld[keptFrom[b]] = b;
         // A kept block whose old neighbours all survive, on the same ranks, has the same
         // surroundings: no face changed, and the per-face searches are not needed.
+        // Any rank can tell whether any leaf is quiet: it holds the forest, the ranks and the
+        // neighbour lists. (A leaf kept on its rank only; a moved or new leaf is never quiet.)
         bool quiet(size_t b)
         {
             if (!haveLeaves || nbrs is null) return false;
+            if (keptFrom[b] < 0 || rankOf[keptFrom[b]] != newRank[b]) return false;
             foreach (m; nbrs[keptFrom[b]]) {
                 if (newIdOfOld[m] < 0 || rankOf[m] != newRank[newIdOfOld[m]]) return false;
             }
@@ -869,7 +877,7 @@ public:
         mark("geometry+flow");
         setUpFullFaceCopies(newBCs);
         mark("exchange-setup");
-        exchange_ghost_cell_geometry_data();
+        exchangeGhostGeometry(&quiet);
         mark("ghost-geometry");
         foreach (blk; parallel(dirtyBlocks, 1)) {
             blk.compute_least_squares_setup(0);
@@ -895,6 +903,35 @@ public:
         local_cfl_max.length = localFluidBlocks.length;
         local_dt_allow_parab.length = localFluidBlocks.length;
         local_invalid_cell_count.length = localFluidBlocks.length;
+    }
+
+    /**
+     * Copy cell geometry into the ghost cells of the full-face joins that need it:
+     * those where either block is not quiet (a new join, or a block whose geometry,
+     * ghost cells included, was just computed again). Both blocks of a join make the
+     * same choice, so the messages between ranks pair up. Joins between two quiet
+     * blocks keep their ghost geometry, which has not changed. Falls back to the
+     * core's exchange of every join when any join is a mapped-cell copy.
+     */
+    void exchangeGhostGeometry(scope bool delegate(size_t) quiet)
+    {
+        GhostCellFullFaceCopy[] sel;
+        geomJoinsAll = 0;
+        foreach (blk; localFluidBlocks) {
+            foreach (bc; blk.bc) {
+                foreach (gce; bc.preReconAction) {
+                    if (cast(GhostCellMappedCellCopy) gce) { exchange_ghost_cell_geometry_data(); return; }
+                    auto p = cast(GhostCellFullFaceCopy) gce;
+                    if (p is null) continue;
+                    ++geomJoinsAll;
+                    if (geomAll || !quiet(blk.id) || !quiet(p.neighbourBlock.id)) sel ~= p;
+                }
+            }
+        }
+        geomJoins = sel.length;
+        foreach (p; sel) p.exchange_geometry_phase0();
+        foreach (p; sel) p.exchange_geometry_phase1();
+        foreach (p; sel) p.exchange_geometry_phase2();
     }
 
     /// The description of another rank's leaf block: only its size (all the core keeps of it).
