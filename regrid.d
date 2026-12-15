@@ -37,8 +37,9 @@
  * are spread over the ranks in forest order (partitionBlocks), and each rank
  * receives the old blocks its new leaves need (a leaf that only changes rank
  * moves with its conserved quantities, exactly). Other ranks' blocks are
- * shells, as the core keeps them; joins to them are made afresh at every
- * regrid, and coarse-fine joins reach them through proxies (halo.d).
+ * shells, as the core keeps them, and stay with their leaf; a join is made
+ * afresh only where the leaves across it or their ranks changed, and
+ * coarse-fine joins reach other ranks through proxies (halo.d).
  *
  * Scope: transient (time-marching) runs, structured fluid blocks, fixed grids,
  * no solid blocks, history cells, loads or block marching; under MPI, an
@@ -663,10 +664,11 @@ public:
      * leaves reuse retired blocks from the pool, or are built new; other ranks'
      * leaves are shells. Boundary conditions are made afresh, from the forest,
      * for every face of a reused or new block and for every face of a kept block
-     * whose neighbours changed (in shared memory; a kept face with the same
-     * neighbours keeps its effects, which refer to blocks and cells, not ids).
-     * Under MPI every face is made afresh, so that every rank sets up its block
-     * joins again together.
+     * whose neighbouring leaves, or their ranks, changed. A kept face keeps its
+     * effects, which refer to blocks and cells (other ranks' blocks through shells
+     * and proxies that stay with their leaf); only the partner ids of its
+     * coarse-fine effects are renumbered. The rule is symmetric, so under MPI both
+     * sides of a join make the same choice and set up their messages together.
      */
     void rebuildBlocks(Forest NF, long[] keptFrom, int[] newRank, Block[] oldGlobal, StructuredGrid[] newGrids,
                        double[][][] newData, double[][][] newU0)
@@ -679,12 +681,22 @@ public:
         // other ranks' leaf shells to the shell pool.
         auto keptOld = new bool[](oldGlobal.length);
         foreach (b; 0 .. n) if (keepsHere(b)) keptOld[keptFrom[b]] = true;
+        // A leaf that stays on another rank keeps its shell, so kept joins to it stay valid.
+        SFluidBlock[size_t] shellKept; // by new id
+        bool[size_t] oldShellKept;
+        foreach (b; 0 .. n) {
+            if (newRank[b] == me || keptFrom[b] < 0) continue;
+            immutable size_t i = keptFrom[b];
+            if (rankOf[i] == me || boxes[i].nc[0 .. dim] != bs[0 .. dim]) continue;
+            shellKept[b] = cast(SFluidBlock) oldGlobal[i];
+            oldShellKept[i] = true;
+        }
         foreach (i, blk; oldGlobal) {
             if (keptOld[i]) continue;
             auto sb = cast(SFluidBlock) blk;
             immutable bool leafSized = boxes[i].nc[0 .. dim] == bs[0 .. dim];
             if (rankOf[i] != me) {
-                if (leafSized) shellPool ~= sb;
+                if (leafSized && i !in oldShellKept) shellPool ~= sb;
                 continue;
             }
             if (leafSized && pool.length < maxPool) {
@@ -704,7 +716,11 @@ public:
             SFluidBlock blk;
             if (newRank[b] != me) {
                 newConfig[b] = shellConfig;
-                if (shellPool.length > 0) {
+                if (auto p = b in shellKept) {
+                    blk = *p;
+                    blk.id = to!int(b);
+                    newGlobal[b] = blk;
+                } else if (shellPool.length > 0) {
                     blk = shellPool[$ - 1];
                     shellPool.length -= 1;
                     blk.id = to!int(b);
@@ -714,7 +730,6 @@ public:
             }
             if (keepsHere(b)) {
                 blk = cast(SFluidBlock) oldGlobal[keptFrom[b]];
-                if (mpi) dirty[b] = true;
             } else if (pool.length > 0) {
                 blk = pool[$ - 1];
                 pool.length -= 1;
@@ -784,14 +799,21 @@ public:
             blk.sync_vertices_from_underlying_grid(0);
             foreach (f; 0 .. 2 * dim) newBCs ~= replaceBC(blk, f, faceBC(NF, b, f));
         }
-        // Kept blocks: new boundary conditions where the neighbours changed (every face under MPI).
+        // Kept blocks: new boundary conditions where the neighbouring leaves or their ranks
+        // changed; elsewhere the coarse-fine effects only learn their partners' new ids.
+        auto newIdOfOld = new long[](oldGlobal.length);
+        newIdOfOld[] = -1;
+        foreach (b; 0 .. n) if (keptFrom[b] >= 0) newIdOfOld[keptFrom[b]] = b;
         foreach (b; 0 .. n) {
             if (!keepsHere(b)) continue;
             auto blk = cast(SFluidBlock) globalBlocks[b];
             foreach (f; 0 .. 2 * dim) {
-                if (!mpi && !faceChanged(to!size_t(keptFrom[b]), b, NF, f)) continue;
-                newBCs ~= replaceBC(blk, f, faceBC(NF, b, f));
-                dirty[b] = true;
+                if (faceChanged(to!size_t(keptFrom[b]), b, NF, f) || neighbourMoved(b, f, NF, keptFrom, newRank)) {
+                    newBCs ~= replaceBC(blk, f, faceBC(NF, b, f));
+                    dirty[b] = true;
+                } else {
+                    renumberPartners(blk.bc[f], newIdOfOld);
+                }
             }
         }
         foreach (blk; fresh) foreach (bc; blk.bc) newBCs ~= bc;
@@ -915,6 +937,32 @@ public:
         size_t nf, nm, np;
         JSONValue[] conn;
         return leafFaceBC(NF, b, f, templates, true, nf, nm, np, conn);
+    }
+
+    /// Did a leaf across face f of new leaf b (whose neighbours are all kept leaves) change rank?
+    bool neighbourMoved(size_t b, int f, Forest NF, const long[] keptFrom, const int[] newRank)
+    {
+        foreach (m; NF.faceNeighbours(b, f, -1)) {
+            if (keptFrom[m] < 0 || rankOf[keptFrom[m]] != newRank[m]) return true;
+        }
+        return false;
+    }
+
+    /// Give the coarse-fine effects of a kept face their partners' new ids.
+    void renumberPartners(BoundaryCondition bc, const long[] newIdOfOld)
+    {
+        int renum(int old) {
+            immutable long id = newIdOfOld[old];
+            if (id < 0) throw new Error(format("AMR: kept join to block %d, which did not survive.", old));
+            return to!int(id);
+        }
+        foreach (gce; bc.preReconAction) {
+            if (auto p = cast(GhostCellAmrProlong) gce) p.coarseId = renum(p.coarseId);
+            if (auto r = cast(GhostCellAmrRestrict) gce) foreach (ref k; r.fineIds) k = renum(k);
+        }
+        foreach (bfe; bc.postConvFluxAction ~ bc.postDiffFluxAction) {
+            if (auto x = cast(BFE_AmrReflux) bfe) foreach (ref k; x.fineIds) k = renum(k);
+        }
     }
 
     /// Did the leaves across face f change between the current forest (leaf iOld) and NF (leaf bNew)?
