@@ -1,0 +1,41 @@
+# Laminar flat plate: viscous in-loop block AMR
+
+A Mach 2.9 laminar boundary layer (604.5 m/s, 2.303 kPa, 108.1 K, wall at 269.5 K), as in gdtk's
+`examples/lmr/2D/laminar-flat-plate` (after Poggie et al. 2014). `similarity.dat` holds the
+self-similar profile at x = 0.28 m. This tests AMR with viscous fluxes: shear and heat
+flux at walls whose blocks are created, reused and removed as the layer grows.
+
+The pressure is uniform through the layer, so the sensor is `velocity_jump`. The base mesh has 24 cells up, stretched away from the wall.
+
+```
+./run-study.sh uniform 48 -tr  # 24, 48, 96 cells up
+./run-study.sh amr 2 -tr       # base 24 + 2 levels
+./run-study.sh validate
+```
+
+The runs march in time for 6 plate lengths of free stream; the wall shear then changes by about 0.1% per plate
+length. `PLATE_MODE=steady` (Newton–Krylov) falls into a limit cycle on these meshes, with or without AMR.
+
+## Results (2026-12-17; `lmr run`, 20 threads, one run each)
+
+At x = 0.28 m; similarity solution: τ_w = 6.751 Pa, q_w = 123.9 W/m² into the gas, exponent −0.5.
+
+| Mesh | τ_w (Pa) | Error | q_w (W/m²) | u, rms | T, rms | τ_w ∝ xⁿ, n | Cells at end | Cell-steps | Wall |
+|---|---|---|---|---|---|---|---|---|---|
+| Uniform 24 | 6.812 | 0.90% | 953 | 2.44% | 2.84 K | −0.493 | 2,496 | 3.7e7 | 55 s |
+| Uniform 48 | 6.804 | 0.77% | 518 | 1.05% | 0.85 K | −0.496 | 9,984 | 3.3e8 | 483 s |
+| **AMR, 1 level** | 6.778 | 0.39% | 514 | 0.99% | 0.92 K | −0.500 | 7,104 | 2.3e8 | 585 s |
+| Uniform 96 | 6.798 | 0.70% | 318 | 0.51% | 0.37 K | −0.499 | 39,936 | 3.1e9 | 4,383 s |
+| **AMR, 2 levels** | 6.776 | 0.36% | 316 | 0.47% | 0.39 K | −0.500 | 17,664 | 1.3e9 | 2,691 s |
+
+- **AMR matches the uniform mesh of its finest cells** in shear, heat flux and profiles. Its smaller shear error is not a real
+  gain: τ_w√x varies by a few tenths of a percent along the plate in every run.
+- **Cost:** with 2 levels, 2.3× fewer cell-steps and 1.6× less wall time. With 1 level AMR is slower than uniform 48 (585 s against
+  483 s): it still needs 71% of the cells, because the base mesh is already clustered at the wall.
+- **The heat flux is not converged on any of these meshes.** It is a small difference (3%) of two large terms, conduction
+  and viscous work, and its error halves with the cell size; extrapolating the two finest meshes gives 118 W/m².
+- **MPI:** a shorter run (0.3 plate lengths, 2 levels) is bit-identical on 4 ranks and 1.
+- **Subcycling** gives no saving here (2,693 s, the same cell-steps).
+
+Wall values are read between the first two cells, not between the wall and the first cell, where `lmr` leaves a small slip on
+coarse meshes (see `flat_wall` in `../lmrsnap.py`).

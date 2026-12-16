@@ -87,6 +87,7 @@ Validation: [examples/](examples/), with theory comparisons and cost tables.
 | Reflected shock tunnel, Mach 3 shock, transient | The incident shock is exact to 0.1%, and the reservoir pressure about 1% from one-dimensional theory, as on uniform 128; 8.1× fewer cell-steps and 4.6× less wall time with 3 levels; see [examples/shock-tunnel](examples/shock-tunnel/README.md) |
 | Oblique detonation, one-step reaction | Base 64 + 2 levels matches uniform 256 against the exact solution (0.48% against 0.49% in density), with 3.0× fewer cell-steps and 2.2× less wall time; see [examples/detonation-wave](examples/detonation-wave/README.md) |
 | Scramjet inlet, Mach 6, two ramps | Base 16 + 3 levels matches uniform 128 against oblique-shock theory in every region (isolator pressure 0.17% against 0.18%), with 2.5× fewer cell-steps and 1.7× less wall time; see [examples/scramjet-inlet](examples/scramjet-inlet/README.md) |
+| Laminar flat plate, Mach 2.9, viscous | Base 24 + 2 levels matches uniform 96 (wall shear within 0.4% of the similarity solution, uniform 0.7%), with 2.3× fewer cell-steps and 1.6× less wall time; the heat flux is not converged on either; see [examples/flat-plate](examples/flat-plate/README.md) |
 
 Limitations:
 - Under MPI, coarse-fine joins need a steady (Newton–Krylov) run or a transient
@@ -229,7 +230,7 @@ For steady runs on fine structured meshes, set `config.epsilon_van_albada = 1.0e
 | `adapt.d` | the adaptation core shared by `lmr-amr` and `lmr`: leaf choice, child grids, leaf boundary conditions |
 | `coarsefine.d`, `halo.d`, `regrid.d`, `subcycle.d`, `post.d`, `amr_files.mk` | the AMR runtime compiled into `lmr` (`WITH_AMR=1`): conservative coarse-fine joins, their MPI halo, in-loop regrid and restart, subcycling, and post-processing of adapted snapshots |
 | `lua/amr.lua` | prep-time module (`config.amr`, curved-boundary data) |
-| `examples/` | wedge, cone and sphere (steady), forward step, Sedov blast, double Mach reflection, shock tunnel, oblique detonation and scramjet inlet (transient) validation studies |
+| `examples/` | wedge, cone and sphere (steady), forward step, Sedov blast, double Mach reflection, shock tunnel, oblique detonation, scramjet inlet and flat plate (transient) validation studies |
 | `amr_test.d` | unit tests (`make test`) |
 | `gpu/` | the GPU spike (Stage E2): a CUDA/OpenMP test program, not part of `lmr` |
 | `tests/` | the curved-boundary snapping test |
