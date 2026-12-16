@@ -8,3 +8,8 @@ lmrsim/
 lmrsim*/
 *.gas
 vtk/
+# GPU spike builds (gpu/) and study output.
+gpu/amr-cpu-*
+gpu/amr-gpu-*
+*.so
+__pycache__/

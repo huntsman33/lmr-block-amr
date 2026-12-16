@@ -8,11 +8,11 @@ leaves tile the domain, so every leaf is an ordinary `SFluidBlock`.
 
 The package is meant to stay as self-contained as possible, touching the lmr
 core only through a few essential hooks. The design is in
-[EILMER_PATCH_AMR.md](EILMER_PATCH_AMR.md); §9 gives the Stage A status, §10 Stage B and §11 Stage C.
+[EILMER_PATCH_AMR.md](EILMER_PATCH_AMR.md); §9–§13 give the status of Stages A–E.
 [EILMER_AMR_PLAN.md](EILMER_AMR_PLAN.md) holds the requirements, taken from an
 OpenFOAM AMR study, and an earlier cell-based design.
 
-## Status: Stages A–D done; Stage E under way
+## Status: Stages A–E done
 
 Stage B, all inside `lmr` built with `WITH_AMR=1` (see Requirements):
 1. **Conservative coarse-fine joins:** prolongation into fine ghost cells,
@@ -45,11 +45,18 @@ thread in shared memory).
 
 Stage D also took the transient in-loop AMR to **3D** (the Sedov blast): two
 levels on a 32³ base reproduce uniform 128³ with 16.5× fewer cell-steps and
-6.7× less wall time, and 4 MPI ranks are bit-identical to shared memory.
+about 9–11× less wall time, and 4 MPI ranks are bit-identical to shared memory.
 
-Stage E so far: **subcycling** (hook H8). With `config.amr.subcycle = true`,
+Stage E: **subcycling** (hook H8). With `config.amr.subcycle = true`,
 each level of a transient run steps with its own time step where that saves
 work, and stays conservative to round-off.
+
+Stage E also has a **GPU spike** ([gpu/](gpu/README.md)), a separate program: the
+package's forest and leaf choice on the host, every cell on the device, on the Sedov
+blast. In single precision a laptop RTX 3050 Ti runs it 6× faster than the same source on
+20 CPU threads; in double precision they are level. All blocks must go in one kernel
+launch (one launch per block is 5–144× slower), and with 4³ blocks the leaf choice on the
+host is the bottleneck. `lmr` itself does not run on a GPU.
 
 Stage A, offline steady adaptation: `lmr-amr adapt` runs between steady Newton–Krylov solves:
 1. converge on the base mesh;
@@ -73,8 +80,8 @@ Validation: [examples/](examples/), with theory comparisons and cost tables.
 | Mach 3, 15° wedge | Base 32 + 2 levels with 8×8 blocks reproduces the uniform 128 mesh against oblique-shock theory, using 2.7× fewer cells and 7.2× fewer cell-steps |
 | Mach 1.5, 20° cone | Passes Taylor–Maccoll at every resolution; fine meshes do not converge below ~2e-3, with or without AMR (open) |
 | Mach 6 sphere (argon) | Base 8 + 2 levels matches uniform 32 at the stagnation point (−0.00% against −0.02%) with conservative joins; Stage A's mapped joins gave −0.40% |
-| Mach 3 forward step, transient (in-loop) | Base 40 + 2 levels: density along the OpenFOAM study's lines nearly as close to Eilmer's uniform 320 as uniform 160 (1.74% against 1.55%), with 1.8× fewer cell-steps and 1.5× less wall time; see [examples/forward-step](examples/forward-step/README.md) |
-| Sedov blast, 3D, transient (in-loop) | Base 32 + 1 level reproduces uniform 64 with 4.8× fewer cell-steps and 3.4× less wall time; base 32 + 2 levels reproduces uniform 128 with 16.5× fewer cell-steps and 6.7× less wall time; see [examples/sedov](examples/sedov/README.md) |
+| Mach 3 forward step, transient (in-loop) | Base 40 + 2 levels: density along the OpenFOAM study's lines nearly as close to Eilmer's uniform 320 as uniform 160 (1.74% against 1.55%), with 1.8× fewer cell-steps and 1.2× less wall time; see [examples/forward-step](examples/forward-step/README.md) |
+| Sedov blast, 3D, transient (in-loop) | Base 32 + 1 level reproduces uniform 64 with 4.8× fewer cell-steps and 2.9× less wall time; base 32 + 2 levels reproduces uniform 128 with 16.5× fewer cell-steps and about 9–11× less wall time; see [examples/sedov](examples/sedov/README.md) |
 
 Limitations:
 - Under MPI, coarse-fine joins need a steady (Newton–Krylov) run or a transient
@@ -85,7 +92,7 @@ Limitations:
 - In-loop runs do not support history cells, loads, solid blocks or moving grids.
 - Subcycling runs in shared memory only.
 
-These are the subjects of Stages B–E.
+These remain open.
 
 ## Requirements
 
@@ -183,7 +190,7 @@ step of the level above, so as to do the least work per unit of simulated time;
 plain stepping is one of the choices, so subcycling is used only where it pays.
 The gain is at most the inverse of the finest level's share of the cell-steps:
 on the Mach 3 step it saved 2% of the cell-steps with two levels and 14% with
-three, at the same accuracy. `regrid_interval` then counts substeps of the
+three (and 14% of the wall time with three, none with two), at the same accuracy. `regrid_interval` then counts substeps of the
 finest level.
 
 For a **steady** run, either adapt in the loop, with `steady_cycles` in
@@ -219,6 +226,7 @@ For steady runs on fine structured meshes, set `config.epsilon_van_albada = 1.0e
 | `lua/amr.lua` | prep-time module (`config.amr`, curved-boundary data) |
 | `examples/` | wedge, cone and sphere (steady), forward step and Sedov blast (transient) validation studies |
 | `amr_test.d` | unit tests (`make test`) |
+| `gpu/` | the GPU spike (Stage E2): a CUDA/OpenMP test program, not part of `lmr` |
 | `tests/` | the curved-boundary snapping test |
 | `patches/` | changes needed in the gdtk core |
 

@@ -15,7 +15,7 @@ The AMR runs start from a base of 32 cells per side (one block) with leaves of
 
 ```
 ./run-study.sh all                 # uniform 32 and 64, then AMR with 1 and 2 levels (study/ by default; STUDY overrides)
-./run-study.sh uniform 128         # the reference for 2 levels (about 2.5 hours)
+./run-study.sh uniform 128         # the reference for 2 levels (about 45 minutes)
 ./run-study.sh validate
 ```
 
@@ -31,31 +31,37 @@ cell so that it never runs along cell faces):
 - **peak ρ:** the largest density on the rays (exact: 6);
 - **dE:** the change of total energy over the run, relative to E/8.
 
-## Results (2026-12-15)
+## Results (2026-12-15; wall times measured again on 2026-12-16)
 
-Shared memory, 20 threads, one run at a time. Exact R = 0.7827 at t = 0.5.
+Shared memory, 20 threads, one run at a time. Exact R = 0.7827 at t = 0.5. Wall
+times are the mean of two runs that agree within 4%, except for 8³ leaves and
+uniform 128 (one run each).
 
 | Mesh | Finest per side | Cells at end | Steps | Cell-steps | Wall | R err | Spread | L1 ρ / p / \|u\| | Peak ρ |
 |---|---|---|---|---|---|---|---|---|---|
-| Uniform 32 | 32 | 32,768 | 451 | 1.5e7 | 59 s | +1.28% | 3.67% | 31.0 / 8.4 / 25.3% | 3.40 |
-| Uniform 64 | 64 | 262,144 | 680 | 1.8e8 | 975 s | +1.03% | 1.51% | 21.9 / 4.8 / 17.0% | 4.31 |
-| **AMR 32 + 1 level** | 64 | **132,224** | 586 | **3.7e7** | **291 s** | +0.99% | 1.62% | 22.0 / 6.6 / 14.0% | 4.28 |
-| **AMR 32 + 2 levels** | 128 | **541,696** | 788 | **1.5e8** | **1,270 s** | +0.95% | 2.77% | 24.8 / 10.1 / 15.7% | 4.31 |
-| AMR 32 + 2 levels, 8³ leaves | 128 | 950,272 | 1,007 | 4.1e8 | 2,475 s | +0.85% | 3.06% | 23.1 / 8.9 / 15.8% | 4.44 |
-| Uniform 128 | 128 | 2,097,152 | 1,174 | 2.5e9 | 8,449 s | +0.83% | 3.12% | 23.4 / 5.2 / 24.5% | 4.47 |
+| Uniform 32 | 32 | 32,768 | 451 | 1.5e7 | 17 s | +1.28% | 3.67% | 31.0 / 8.4 / 25.3% | 3.40 |
+| Uniform 64 | 64 | 262,144 | 680 | 1.8e8 | 177 s | +1.03% | 1.51% | 21.9 / 4.8 / 17.0% | 4.31 |
+| **AMR 32 + 1 level** | 64 | **132,224** | 586 | **3.7e7** | **61 s** | +0.99% | 1.62% | 22.0 / 6.6 / 14.0% | 4.28 |
+| **AMR 32 + 2 levels** | 128 | **541,696** | 788 | **1.5e8** | **250 s** | +0.95% | 2.77% | 24.8 / 10.1 / 15.7% | 4.31 |
+| AMR 32 + 2 levels, 8³ leaves | 128 | 950,272 | 1,007 | 4.1e8 | 377 s | +0.85% | 3.06% | 23.1 / 8.9 / 15.8% | 4.44 |
+| Uniform 128 | 128 | 2,097,152 | 1,174 | 2.5e9 | 2,806 s | +0.83% | 3.12% | 23.4 / 5.2 / 24.5% | 4.47 |
+
+Uniform 128 heats the laptop for 47 minutes and slows down as it goes: 1.9 s per
+step early on, 2.4 s on average. At its early speed it would take about 2,200 s.
 
 Every run conserves energy to round-off (|dE| ≤ 1.4e-11 of E/8), including the
 regrids and the coarse-fine joins.
 
 - **One level reproduces uniform 64:** the same shock radius, roundness, peak
-  and L1 density, with half the cells, 4.8× fewer cell-steps and 3.4× less wall
+  and L1 density, with half the cells, 4.8× fewer cell-steps and 2.9× less wall
   time. It takes fewer steps than uniform 64 (586 against 680): the hot core,
   where the sound speed is highest, is left coarse, and it sets the global step.
   The L1 pressure error is higher (6.6% against 4.8%), but that norm is
   dominated by the shock foot, where the exact pressure is p0 = 1e-3 and any
   smearing ahead of R counts in full.
 - **Two levels reproduce uniform 128** with a quarter of its cells at the end,
-  16.5× fewer cell-steps and 6.7× less wall time (1,270 s against 8,449 s).
+  16.5× fewer cell-steps and about 9–11× less wall time (250 s against
+  2,806 s as run, or about 2,200 s at uniform 128's early speed).
   The shock radius on each ray agrees within 0.3% (axis +2.46% against +2.51%,
   face +0.70% against +0.59%, body −0.31% against −0.61%), and so do the spread
   and the L1 density error; the velocity profile is closer to exact (L1 |u|
@@ -85,6 +91,13 @@ regrids and the coarse-fine joins.
 
 ## Notes
 
+- **`config.dt_history`:** `job.lua` sets it beyond the end of the run. lmr's default (1e-3) runs a
+  full garbage collection at every history time, even without history cells, and on a heap
+  this size each takes up to a second.
+- **Wall times first published here** (1,270 s for two levels, 8,449 s for uniform 128) were too
+  high, by 3–5×: they included those collections, and the machine was in Windows' low-power
+  standby for part of the runs, which slows everything under WSL2. Meshes, steps and
+  errors are unaffected.
 - **Sensor:** `pressure_jump` is the largest relative pressure jump across a
   face, |Δp| / min(p). It reads higher in smooth flow than OpenFOAM's
   |∇p| Δx / p, so the same thresholds refine a little more.
@@ -97,5 +110,5 @@ regrids and the coarse-fine joins.
   `job.lua`.
 - **MPI:** `NP=4 ./run-study.sh amr` splits the base into 8 blocks and runs
   `mpirun -np 4 lmr-mpi-run`. On that base, two levels to t = 0.15 on 4 ranks
-  are bit-identical to shared memory at every snapshot (up to 3,669 blocks), and
-  1.9× faster than 20 threads (157 s against 294 s).
+  are bit-identical to shared memory at every snapshot (up to 3,669 blocks), at
+  about the same speed as 20 threads (89 s against 82 s).

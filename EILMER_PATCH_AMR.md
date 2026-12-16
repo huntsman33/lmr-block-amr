@@ -300,7 +300,7 @@ Step counts are not comparable across lmr builds. The base sphere mesh, which ha
 | Uniform 160 | 64,512 | 3.5e8 | 234 s | 1.55% |
 | AMR 40 + 2 levels (finest 160) | 25,920 | 1.4e8 | 162 s | 1.77% |
 
-AMR is nearly as accurate as uniform 160, with 2.4× fewer cell-steps and 1.45× less wall time. Regridding takes 10% of the run. OpenFOAM's cell-based AMR lost to its uniform meshes on this flow (1.4× the cell-steps of uniform 160, 2.8× slower); block AMR refines in the plane only, and no cells repeat through the depth.
+AMR is nearly as accurate as uniform 160, with 2.4× fewer cell-steps and 1.45× less wall time (measured again on 2026-12-16 with the machine kept awake, and the buffers of Stage D2: 153 s against 183 s, 1.2×; see `examples/forward-step`). Regridding takes 10% of the run. OpenFOAM's cell-based AMR lost to its uniform meshes on this flow (1.4× the cell-steps of uniform 160, 2.8× slower); block AMR refines in the plane only, and no cells repeat through the depth.
 
 **Regression** (step 3 of the plan): the sphere (−0.00%, 0.2172 R) and the wedge (every printed digit) are unchanged on the final build.
 
@@ -443,20 +443,20 @@ Both give the offline results to every printed digit: the wedge β 32.196° (−
 - The wedge and the sphere (offline and in the loop) give the same results to every printed digit with the same final meshes; the forward step and the MPI runs are still bit-identical to shared memory (`study/stage-d/bufferfix`).
 - The forward step keeps more fine blocks: 39,552 cells at the end (25,920 before), 1.9e8 cell-steps (1.4e8), the same wall time (160 s against 162 s; regrids change less, so they cost 6.3 s instead of 15.5 s) and the same accuracy (1.74% from uniform 320, against 1.77%). That is 1.8× fewer cell-steps than uniform 160 and 1.46× less wall time.
 
-**Results** (t = 0.5, shared memory):
+**Results** (t = 0.5, shared memory; wall times measured again on 2026-12-16, since the first ones included a garbage collection at every `dt_history` and spells of Windows standby):
 
 | Mesh | Cells at end | Cell-steps | Wall | R err | Spread | L1 ρ | Peak ρ |
 |---|---|---|---|---|---|---|---|
-| Uniform 64 | 262,144 | 1.8e8 | 975 s | +1.03% | 1.51% | 21.9% | 4.31 |
-| AMR 32 + 1 level, 4³ leaves | 132,224 | 3.7e7 | 291 s | +0.99% | 1.62% | 22.0% | 4.28 |
-| AMR 32 + 2 levels, 4³ leaves | 541,696 | 1.5e8 | 1,270 s | +0.95% | 2.77% | 24.8% | 4.31 |
-| AMR 32 + 2 levels, 8³ leaves | 950,272 | 4.1e8 | 2,475 s | +0.85% | 3.06% | 23.1% | 4.44 |
-| Uniform 128 | 2,097,152 | 2.5e9 | 8,449 s | +0.83% | 3.12% | 23.4% | 4.47 |
+| Uniform 64 | 262,144 | 1.8e8 | 177 s | +1.03% | 1.51% | 21.9% | 4.31 |
+| AMR 32 + 1 level, 4³ leaves | 132,224 | 3.7e7 | 61 s | +0.99% | 1.62% | 22.0% | 4.28 |
+| AMR 32 + 2 levels, 4³ leaves | 541,696 | 1.5e8 | 250 s | +0.95% | 2.77% | 24.8% | 4.31 |
+| AMR 32 + 2 levels, 8³ leaves | 950,272 | 4.1e8 | 377 s | +0.85% | 3.06% | 23.1% | 4.44 |
+| Uniform 128 | 2,097,152 | 2.5e9 | 2,806 s | +0.83% | 3.12% | 23.4% | 4.47 |
 
-- **One level reproduces uniform 64** (shock radius, roundness, peak, L1 density) with 4.8× fewer cell-steps and 3.4× less wall time. Energy is conserved to round-off in every run.
+- **One level reproduces uniform 64** (shock radius, roundness, peak, L1 density) with 4.8× fewer cell-steps and 2.9× less wall time. Energy is conserved to round-off in every run.
 - **Leaf size matters in 3D:** 8³ leaves make the refined shell about twice as thick as 4³ leaves (the one-block buffer, and coarsening by whole families), for 2.7× the cell-steps at the same accuracy. 4³ leaves are the default for this case. OpenFOAM's cell-based AMR wraps the shock more tightly still (212k cells for two levels).
-- **Two levels reproduce uniform 128** (shock radius within 0.3% on every ray, spread, L1 density) with 16.5× fewer cell-steps and 6.7× less wall time. On 1/128 cells, with or without AMR, the shock is less round than on 1/64 (spread 3.1% against 1.5%): along the axis, where the two symmetry walls meet, the column of cells against both walls shows wall heating (density low by up to 25% at the same pressure) and the shock runs 2.5% ahead. That is lmr's scheme on finer cells, not AMR.
-- **MPI:** two levels on an 8-block base, 4 ranks against shared memory, to t = 0.15: bit-identical at every snapshot (up to 3,669 blocks), 1.9× faster than 20 threads (157 s against 294 s).
+- **Two levels reproduce uniform 128** (shock radius within 0.3% on every ray, spread, L1 density) with 16.5× fewer cell-steps and about 9–11× less wall time (uniform 128 slowed as the laptop heated: 2,806 s as run, about 2,200 s at its early speed). On 1/128 cells, with or without AMR, the shock is less round than on 1/64 (spread 3.1% against 1.5%): along the axis, where the two symmetry walls meet, the column of cells against both walls shows wall heating (density low by up to 25% at the same pressure) and the shock runs 2.5% ahead. That is lmr's scheme on finer cells, not AMR.
+- **MPI:** two levels on an 8-block base, 4 ranks against shared memory, to t = 0.15: bit-identical at every snapshot (up to 3,669 blocks), about the same speed as 20 threads (89 s against 82 s).
 
 ## 13. Stage E status
 
@@ -475,10 +475,31 @@ Both give the offline results to every printed digit: the wedge β 32.196° (−
 
 | Case | Cell-steps, plain → subcycled | Wall | Accuracy |
 |---|---|---|---|
-| Forward step, 40 + 2 levels | 1.89e8 → 1.85e8 | 175 → 184 s | 1.74% → 1.74% from uniform 320 |
-| Forward step, 40 + 3 levels | 9.1e8 → 7.9e8 (−14%) | 734 → 701 s (−5%) | 1.34% → 1.34% |
-| Sedov, 32 + 2 levels | never chosen: 1.5e8 | 261 s plain | unchanged |
+| Forward step, 40 + 2 levels | 1.89e8 → 1.85e8 | 153 → 155 s | 1.74% → 1.74% from uniform 320 |
+| Forward step, 40 + 3 levels | 9.1e8 → 7.9e8 (−14%) | 791 → 682 s (−14%) | 1.34% → 1.33% |
+| Sedov, 32 + 2 levels | never chosen: 1.5e8 | 250 s plain | unchanged |
 
-- **The gain is bounded by 1/f**, where f is the finest level's share of the cell-steps: those cells take as many steps as before. Block AMR with buffers keeps f high: 0.83, 0.73 and 0.73 here, so 1.2–1.4× at best, and the extra increments eat part of that. Subcycling would pay more where the refined region is small and the coarse levels are not the ones that limit the step.
+- **The gain is bounded by 1/f**, where f is the finest level's share of the cell-steps: those cells take as many steps as before. Block AMR with buffers keeps f high: 0.83, 0.73 and 0.73 here, so 1.2–1.4× at best. Subcycling would pay more where the refined region is small and the coarse levels are not the ones that limit the step.
 - **Off by default** (`subcycle = false`): with it off, the forward step is bit-identical to Stage D's, MPI runs to shared memory, and the in-loop wedge is unchanged.
 - **Open:** MPI (the interpolated partner states and the fine-side flux registers would have to cross ranks); the regrid counter restarts from zero on restart.
+
+### E2: GPU spike (done, 2026-12-16)
+
+**Built** (`gpu/`, a separate program; no gdtk change, no port of `lmr-amr`): the Sedov blast with the forest and leaf choice in D on the host, behind a C interface (`forest_c.d`), and everything that touches cells on the device (`amr_gpu.cu`): a pool of equal blocks, one kernel launch over all of them, numerics written to follow `lmr`'s. The same source builds for the CPU with OpenMP, which gives a fair GPU-against-CPU comparison. Tables and checks are in `gpu/README.md`.
+
+**Results** (RTX 3050 Ti Laptop against 20 threads of a Core i7-12700H; two levels on a 32³ base):
+
+| Blocks | Precision | GPU | CPU | Ratio | One launch per block: stepping slower by |
+|---|---|---|---|---|---|
+| 8³ | single | 3.5 s | 21.2 s | 6.1× | 22× |
+| 4³ | single | 5.2 s | 14.5 s | 2.8× | 144× |
+| 4³ | double | 14.7 s | 18.0 s | 1.2× | 31× |
+| 8³ | double | 26.1 s | 27.5 s | 1.1× | 4.9× |
+
+- **Tree-of-blocks AMR suits a GPU.** A cell-step costs the same with AMR as on a uniform mesh, a whole run moves 6–30 MB between host and device, and the joins conserve to round-off.
+- **Packing is not optional.** With one launch per block, as `chicken` has it, the launches dominate. A port through `chicken` would have to start there.
+- **Single precision gives the same errors as double** on this case, and is where a consumer GPU pays.
+- **The host's leaf choice is the next limit.** With 4³ blocks it takes 4 of the 5.2 s, and at three levels regridding takes 34 of 39 s. 90% of it is `Forest.allNeighbours`, called from `carryNeighbours` for the 30% of leaves whose surroundings changed (about 45 µs each): it samples every lattice point on the leaf's surface and collects the hits in a hash table. Looking up the 26 directions directly for leaves inside a root should be much cheaper, and would help `lmr`'s regrids too.
+- **Not answered:** curvilinear grids, viscous terms, other gas models, several GPUs, and double precision on a data-centre GPU.
+
+**Timing lesson:** wall times taken before 2026-12-16 may be too high. Under WSL2, Windows' standby (which starts when the screen turns off) and the laptop's heat control slow runs several times over. `gpu/run-study.sh` times a short run before and after each measurement. The Sedov and forward-step tables were measured again that way; older tables (Stages A–C and D1) were not.
