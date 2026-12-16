@@ -83,6 +83,9 @@ Validation: [examples/](examples/), with theory comparisons and cost tables.
 | Mach 6 sphere (argon) | Base 8 + 2 levels matches uniform 32 at the stagnation point (−0.00% against −0.02%) with conservative joins; Stage A's mapped joins gave −0.40% |
 | Mach 3 forward step, transient (in-loop) | Base 40 + 2 levels: density along the OpenFOAM study's lines nearly as close to Eilmer's uniform 320 as uniform 160 (1.74% against 1.55%), with 1.8× fewer cell-steps and 1.2× less wall time; see [examples/forward-step](examples/forward-step/README.md) |
 | Sedov blast, 3D, transient (in-loop) | Base 32 + 1 level reproduces uniform 64 with 4.8× fewer cell-steps and 2.9× less wall time; base 32 + 2 levels reproduces uniform 128 with 16.5× fewer cell-steps and about 9–11× less wall time; see [examples/sedov](examples/sedov/README.md) |
+| Double Mach reflection, Mach 10, transient | Base 48 + 3 levels is within 0.45% of uniform 384 and matches exact three-shock theory at the triple point, with 6.6× fewer cell-steps and 4.4× less wall time; see [examples/double-mach](examples/double-mach/README.md) |
+| Reflected shock tunnel, Mach 3 shock, transient | The incident shock is exact to 0.1%, and the reservoir pressure about 1% from one-dimensional theory, as on uniform 128; 8.1× fewer cell-steps and 4.6× less wall time with 3 levels; see [examples/shock-tunnel](examples/shock-tunnel/README.md) |
+| Oblique detonation, one-step reaction | Base 64 + 2 levels matches uniform 256 against the exact solution (0.48% against 0.49% in density), with 3.0× fewer cell-steps and 2.2× less wall time; see [examples/detonation-wave](examples/detonation-wave/README.md) |
 
 Limitations:
 - Under MPI, coarse-fine joins need a steady (Newton–Krylov) run or a transient
@@ -225,7 +228,7 @@ For steady runs on fine structured meshes, set `config.epsilon_van_albada = 1.0e
 | `adapt.d` | the adaptation core shared by `lmr-amr` and `lmr`: leaf choice, child grids, leaf boundary conditions |
 | `coarsefine.d`, `halo.d`, `regrid.d`, `subcycle.d`, `post.d`, `amr_files.mk` | the AMR runtime compiled into `lmr` (`WITH_AMR=1`): conservative coarse-fine joins, their MPI halo, in-loop regrid and restart, subcycling, and post-processing of adapted snapshots |
 | `lua/amr.lua` | prep-time module (`config.amr`, curved-boundary data) |
-| `examples/` | wedge, cone and sphere (steady), forward step and Sedov blast (transient) validation studies |
+| `examples/` | wedge, cone and sphere (steady), forward step, Sedov blast, double Mach reflection, shock tunnel and oblique detonation (transient) validation studies |
 | `amr_test.d` | unit tests (`make test`) |
 | `gpu/` | the GPU spike (Stage E2): a CUDA/OpenMP test program, not part of `lmr` |
 | `tests/` | the curved-boundary snapping test |
