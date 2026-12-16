@@ -82,6 +82,7 @@ import lmr.amr.transfer;
 import lmr.bc;
 import lmr.block;
 import lmr.fluidblock;
+import lmr.flowstate : FlowState;
 import lmr.fluidfvcell;
 import lmr.fvcell;
 import lmr.fvcellio;
@@ -885,17 +886,34 @@ public:
 
     /// The sensor of every interior cell of blk: the largest relative jump to a face
     /// neighbour, including the ghost cells of block joins (they hold the neighbours' data).
+    /// Jumps: |dp| and |drho| relative to the smaller value; |dV| relative to the mean of
+    /// speed plus sound speed (for shear layers, where pressure hardly changes).
     void liveSensor(FluidBlock blk, double[] sensor)
     {
         sensor[] = 0.0;
-        immutable bool useRho = (P.sensor == "density_jump");
+        bool useP, useRho, useV;
+        foreach (s; sensorNames(P.sensor)) {
+            if (s == "pressure_jump") useP = true;
+            if (s == "density_jump") useRho = true;
+            if (s == "velocity_jump") useV = true;
+        }
         foreach (f; blk.faces) {
             auto L = f.left_cell, R = f.right_cell;
             if (L is null || R is null) continue;
             if (f.is_on_boundary && !startsWith(blk.bc[f.bc_id].type, "exchange_")) continue;
-            immutable double qL = useRho ? L.fs.gas.rho.re : L.fs.gas.p.re;
-            immutable double qR = useRho ? R.fs.gas.rho.re : R.fs.gas.p.re;
-            immutable double s = fabs(qL - qR) / fmin(qL, qR);
+            double s = 0.0;
+            void jump(double qL, double qR) { s = fmax(s, fabs(qL - qR) / fmin(qL, qR)); }
+            if (useP) jump(L.fs.gas.p.re, R.fs.gas.p.re);
+            if (useRho) jump(L.fs.gas.rho.re, R.fs.gas.rho.re);
+            if (useV) {
+                immutable double du = L.fs.vel.x.re - R.fs.vel.x.re, dv = L.fs.vel.y.re - R.fs.vel.y.re,
+                    dw = L.fs.vel.z.re - R.fs.vel.z.re;
+                double speed(FlowState* fs) {
+                    return sqrt(fs.vel.x.re * fs.vel.x.re + fs.vel.y.re * fs.vel.y.re + fs.vel.z.re * fs.vel.z.re)
+                        + fs.gas.a.re;
+                }
+                s = fmax(s, sqrt(du * du + dv * dv + dw * dw) / (0.5 * (speed(L.fs) + speed(R.fs))));
+            }
             if (!L.is_ghost) sensor[L.id] = fmax(sensor[L.id], s);
             if (!R.is_ghost) sensor[R.id] = fmax(sensor[R.id], s);
         }
@@ -1367,11 +1385,6 @@ public:
         no(cfg.n_ghost_cell_layers != 2, "n_ghost_cell_layers other than 2");
         foreach (b; 0 .. cfg.nFluidBlocks) {
             no(cast(SFluidBlock) globalBlocks[b] is null, "unstructured blocks");
-        }
-        if (!steady && P.regridInterval % cfg.cfl_count != 0) {
-            throw new Exception(format("config.amr.regrid_interval (%d) must be a multiple of cfl_count (%d), " ~
-                                       "so that the time step is recomputed right after each regrid.",
-                                       P.regridInterval, cfg.cfl_count));
         }
         if (P.joins != "conservative") throw new Exception("In-loop AMR needs config.amr.joins = \"conservative\".");
         foreach (d; 0 .. dim) {

@@ -243,7 +243,7 @@ AmrParams resolveParams(Simulation S, string[string] cli)
     if (P.transfer != "linear" && P.transfer != "inject") throw new Exception("transfer must be linear or inject");
     if (P.joins != "conservative" && P.joins != "mapped") throw new Exception("joins must be conservative or mapped");
     if (P.sensor != "pressure_jump" && P.sensor != "density_jump")
-        throw new Exception("sensor '" ~ P.sensor ~ "' is not implemented yet (pressure_jump, density_jump)");
+        throw new Exception("sensor '" ~ P.sensor ~ "' is not implemented offline (pressure_jump, density_jump)");
     return P;
 }
 

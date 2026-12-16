@@ -24,10 +24,24 @@ import lmr.amr.gridinterp;
 import lmr.amr.simfiles;
 import lmr.amr.transfer;
 
+/// The sensors named in config.amr.sensor, e.g. "pressure_jump+velocity_jump": a cell's value is the
+/// largest of theirs, against the same thresholds.
+string[] sensorNames(string spec)
+{
+    auto names = spec.split("+").map!(s => s.strip).array;
+    foreach (n; names) {
+        if (n != "pressure_jump" && n != "density_jump" && n != "velocity_jump") {
+            throw new Exception(format("config.amr.sensor: '%s' is not a sensor (pressure_jump, density_jump, " ~
+                                       "velocity_jump, or several joined by '+').", n));
+        }
+    }
+    return names;
+}
+
 struct AmrParams {
     int maxLevel = 2;
     int[3] blockSize = [16, 16, 16];
-    string sensor = "pressure_jump";
+    string sensor = "pressure_jump"; // or several joined by "+" (sensorNames)
     double fRefine = 0.1;
     double fCoarsen = 0.05;
     int bufferBlocks = 1;

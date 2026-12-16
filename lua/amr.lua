@@ -52,7 +52,7 @@ amr.defaults = {
    balance = {enabled = true, by_group = true}, -- MPI: spread leaves by cost (cells + coarse-fine work), not by count; with subcycling, group by group
 }
 
-local knownSensors = {pressure_jump = true, density_jump = true}
+local knownSensors = {pressure_jump = true, density_jump = true, velocity_jump = true}
 
 -- H1: make config.amr a legal setting.
 if configOptionsHidden and configOptionsHidden.amr == nil then
@@ -80,8 +80,11 @@ function amr.check(s)
    if s.mode ~= "block" then
       error(string.format('config.amr.mode = "%s": only "block" is implemented.', tostring(s.mode)))
    end
-   if not knownSensors[s.sensor] then
-      error(string.format('config.amr.sensor = "%s" is not implemented.', tostring(s.sensor)))
+   -- One sensor, or several joined by "+" (a cell's value is then the largest of theirs).
+   for name in string.gmatch(tostring(s.sensor) .. "+", "([^+]*)%+") do
+      if not knownSensors[name] then
+         error(string.format('config.amr.sensor = "%s": "%s" is not implemented.', tostring(s.sensor), name))
+      end
    end
    if not (s.f_coarsen < s.f_refine) then
       error("config.amr: f_coarsen must be below f_refine.")
