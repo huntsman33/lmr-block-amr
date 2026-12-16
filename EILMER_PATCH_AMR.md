@@ -150,8 +150,9 @@ config.amr = {
    buffer_blocks = 1,
    protect_patches = {"wall"},
    max_blocks = 100000,
-   subcycle = false,          -- transient, shared memory: levels step with their own time step where it pays (§13)
-   balance = {enabled = true},  -- MPI: spread leaves by cost (built in Stage C, §11); false: by count
+   subcycle = false,          -- transient: levels step with their own time step where it pays (§13)
+   balance = {enabled = true, by_group = true},  -- MPI: spread leaves by cost (§11; false: by count), and with
+                              -- subcycling evenly within each group of levels that steps together (§13)
 }
 ```
 
@@ -282,7 +283,7 @@ Step counts are not comparable across lmr builds. The base sphere mesh, which ha
   - H3: `amr_init_thread_pool` sizes the thread pool for every CPU, because the block count grows, and `amr_initialise` builds the runtime over the base blocks;
   - H4: `amr_regrid_at_step_start`, at the top of the step before the time-step size;
   - H5: `amr_write_snapshot` writes each snapshot's leaf grids and `amr-forest.json`.
-- **Regrid** every `regrid_interval` steps (a multiple of `cfl_count`, so the time step is recomputed on the same step: R15):
+- **Regrid** every `regrid_interval` steps (the time step is recomputed at once if the mesh changed: R15):
   1. Refresh the ghost cells. Then evaluate the sensor on the live cells, across joins through the ghost cells (comparing each boundary cell with its ghost is cheap; Stage A's search across blocks would be quadratic in the block count).
   2. Choose the leaves as offline (`chooseLeaves` in `adapt.d`).
   3. Kept leaves keep their blocks, renumbered. New leaves reuse retired blocks from a pool (every leaf has the same cell count), or get new ones. Grids come from `makeLeafGrid`, solutions from `transferToLeaf`.
@@ -462,26 +463,36 @@ Both give the offline results to every printed digit: the wedge β 32.196° (−
 
 ### E1: subcycling (done, 2026-12-16)
 
-**Built** (`subcycle.d`; hook H8 in `patches/0009`): `config.amr.subcycle = true`, for transient runs in shared memory with an explicit scheme of the form U_new = U_old + Δt Σ b_s dU/dt_s (euler, pc, midpoint, classic_rk3, tvd_rk3, classic_rk4).
+**Built** (`subcycle.d`; hook H8 in `patches/0009`): `config.amr.subcycle = true`, for transient runs, in shared memory or under MPI, with an explicit scheme of the form U_new = U_old + Δt Σ b_s dU/dt_s (euler, pc, midpoint, classic_rk3, tvd_rk3, classic_rk4).
 - **Time groups:** each level takes r = 1 or 2 substeps per substep of the level above. Levels with r = 1 join the level above in a group, which one call of the core's increment steps together, with the ordinary coarse-fine joins inside it. Groups step recursively, coarse first.
 - **Between groups:** while a finer group steps, its ghost cells are prolonged from the coarse state interpolated in time (conserved quantities, linear over the coarse step) at each stage's time. The fluxes through the join are recorded on both sides at every stage (weighted by b_s Δt), and the coarse cells get the difference once the finer group has caught up. Subcycled steps therefore conserve to round-off: with subcycling forced on every level (`LMR_AMR_SUBCYCLE_FORCE=1`), the Sedov energy drifts by 8e-13 of E/8, as without it.
-- **Choosing the ratios:** every `cfl_count` steps, all sets of ratios are tried. Each gets the largest coarse step all levels' own CFL limits allow (with the core's growth and `dt_max` rules), and the set with the least work per unit of simulated time wins: each level's cells times its substeps, plus a fixed cost per increment. Plain stepping is one of the sets, so subcycling switches itself off where it does not pay.
+- **Choosing the ratios:** every `cfl_count` steps, and at once after a regrid that changed the mesh, all sets of ratios are tried. Each gets the largest coarse step all levels' own CFL limits allow (with the core's growth and `dt_max` rules), and the set with the least work per unit of simulated time wins: each level's cells times its substeps, plus a fixed cost per increment. Plain stepping is one of the sets, so subcycling switches itself off where it does not pay.
   - This replaced a fixed ratio of 2 per level, which made the Sedov blast 2.3× slower: its hot core is smooth, so it is coarse, and it has the highest sound speed, so the coarse level sets the step.
   - A level's step can only be a half of the level above's, so a level whose limit is 0.6 of the level above must run at 0.5. With most of the work at that level, plain stepping at 0.6 is cheaper.
 - **Cost of an increment:** the core's increment visits every local block in each of its phases, active or not, which cost a level-0 increment with 13 blocks 15 ms. The driver now gives it only the stepping group's blocks (about 4 ms).
 - **Regridding:** `regrid_interval` counts substeps of the finest level, so features move as far between regrids as without subcycling.
 
-**Results** (shared memory, 20 threads):
+**Results** (corrected build, measured again on 2026-12-16; one run each, on a laptop that slows by up to half as it heats, so differences of a few per cent in wall time mean little):
 
-| Case | Cell-steps, plain → subcycled | Wall | Accuracy |
-|---|---|---|---|
-| Forward step, 40 + 2 levels | 1.89e8 → 1.85e8 | 153 → 155 s | 1.74% → 1.74% from uniform 320 |
-| Forward step, 40 + 3 levels | 9.1e8 → 7.9e8 (−14%) | 791 → 682 s (−14%) | 1.34% → 1.33% |
-| Sedov, 32 + 2 levels | never chosen: 1.5e8 | 250 s plain | unchanged |
+| Case | Cell-steps, plain → subcycled | Wall, 4 MPI ranks | Wall, 20 threads | Accuracy |
+|---|---|---|---|---|
+| Forward step, 40 + 3 levels | 9.12e8 → 7.86e8 (−14%) | 821 → 687 s (−16%) | 756 → 724 s (−4%) | 1.35% → 1.36% from uniform 320 |
+| Forward step, 40 + 2 levels | 1.89e8 → 1.85e8 (−2%) | not run | 184 → 183 s | 1.74% → 1.74% |
+| Sedov, 32 + 2 levels | never chosen: 1.49e8 | not run | 282 s | as plain stepping |
 
 - **The gain is bounded by 1/f**, where f is the finest level's share of the cell-steps: those cells take as many steps as before. Block AMR with buffers keeps f high: 0.83, 0.73 and 0.73 here, so 1.2–1.4× at best. Subcycling would pay more where the refined region is small and the coarse levels are not the ones that limit the step.
 - **Off by default** (`subcycle = false`): with it off, the forward step is bit-identical to Stage D's, MPI runs to shared memory, and the in-loop wedge is unchanged.
-- **Open:** MPI (the interpolated partner states and the fine-side flux registers would have to cross ranks); the regrid counter restarts from zero on restart.
+- **Open:** the regrid counter restarts from zero on restart.
+
+**Under MPI** (added 2026-12-16, no new hook):
+- Every rank steps every time group, even one it holds no blocks of, because the core's increment contains global reductions. The per-level time-step limits, CFL numbers and work are reduced over the ranks, so all ranks choose the same ratios.
+- The halo messages (H10, H11) carry only what the stepping group needs. Coarse states interpolated in time go to the fine blocks on other ranks; fine fluxes go back at every stage, and the rank that owns the coarse cell refluxes the joins inside a group at once and keeps the registers of the joins between groups.
+- The leaves of each group are spread evenly over the ranks (`balance.by_group`), so that no rank waits while a group steps. On the forest-ordered forward step it makes no difference (687 s with or without).
+- **Checks, subcycling forced on every level:** the forward step (to t = 1, 618 blocks) on 1, 2 and 4 ranks and with 20 threads is bit-identical at every snapshot; so is the 3D Sedov blast (2,738 blocks) on 4 ranks, with the energy conserved to 1.4e-12 of E/8.
+
+**Two faults in the first version, found by the MPI checks and fixed:**
+- The runtime's state was thread-local (D's default for module variables), so worker threads saw every block as level 0 and checked fine blocks against the coarse time step. Subcycled runs on several threads were not repeatable and reported CFL numbers above the limit. Plain stepping was not affected. The results above are from the corrected build.
+- After a regrid that created a new finest level, the time step was not checked until the next multiple of `cfl_count`, so new cells could run at up to twice their limit. It is now checked at once, with or without subcycling, and `regrid_interval` no longer has to be a multiple of `cfl_count`.
 
 ### E2: GPU spike (done, 2026-12-16)
 
