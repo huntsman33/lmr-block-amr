@@ -1,0 +1,45 @@
+# Reflected shock tunnel: in-loop block AMR
+
+A planar, ideal-gas reflected shock tunnel (`theory.py` gives every design value):
+- a driver (p₄/p₁ = 55.5, T₄/T₁ = 4.33) sends a Mach 3 shock down the tube (10 kPa, 300 K);
+- the shock reflects from the end wall and leaves a reservoir at p₅ = 42.9 p₁;
+- the reservoir feeds a nozzle (throat a quarter of the tube's height, 15° divergence) into a low-pressure dump.
+
+The driver is tailored: the contact surface stops when the reflected shock meets
+it, so nothing disturbs the reservoir afterwards. The AMR base has 16 cells over the
+tube's half-height, and the sensor is `pressure_jump`.
+
+```
+./run-study.sh uniform 64      # 16, 32, 64, 128 cells per half-height
+./run-study.sh amr 3           # base 16 + 3 levels
+./run-study.sh validate
+```
+
+## Checks (`validate.py`)
+
+Times are in half-heights over a₁.
+- **Before reflection (t = 1):** shock speed, pressure and density behind it, and the L1 density error along
+  the tube, against the exact Riemann solution. Later than this, the expansion from the starting nozzle
+  has run up the tube and speeds the incident shock up, so a check at t = 1.5 reads Mach 3.025.
+- **Reservoir (t = 4–5):** p₅ and the reflected shock's speed, against one-dimensional theory with the nozzle's
+  mass flow taken out.
+- **Nozzle (t = 5):** mass flow over the choked flow of the theoretical reservoir, and total pressure along the
+  centreline over the reservoir's.
+
+## Results (2026-12-16; `lmr run`, 20 threads, one run each)
+
+| Mesh | Mₛ | ρ₂/ρ₁ | L1(ρ) in tube | p₅/p₁ | Reflected shock | ṁ/theory | p₀/theory | Peak cells | Cell-steps | Wall |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Theory | 3.000 | 3.8571 | – | 42.93 | 0.928 | 1 | 1 | | | |
+| Uniform 16 | 2.997 | 3.823 | 1.00% | 43.29 | 0.938 | 0.992 | 0.996 | 3,072 | 3.2e6 | 4 s |
+| Uniform 32 | 3.001 | 3.860 | 0.60% | 43.22 | 0.920 | 1.004 | 0.988 | 12,288 | 2.3e7 | 23 s |
+| **AMR, 1 level** | 3.000 | 3.855 | 0.62% | 43.09 | 0.919 | 1.004 | 0.991 | 7,296 | 1.0e7 | 13 s |
+| Uniform 64 | 3.001 | 3.857 | 0.39% | 43.30 | 0.918 | 1.018 | 0.991 | 49,152 | 1.7e8 | 158 s |
+| **AMR, 2 levels** | 3.000 | 3.855 | 0.41% | 43.01 | 0.917 | 1.016 | 0.995 | 14,976 | 4.0e7 | 59 s |
+| Uniform 128 | 3.000 | 3.857 | 0.28% | 43.44 | 0.913 | 1.016 | 0.993 | 196,608 | 1.4e9 | 919 s |
+| **AMR, 3 levels** | 3.000 | 3.857 | 0.33% | 43.46 | 0.914 | 1.015 | 0.996 | 39,936 | 1.7e8 | 199 s |
+
+- **The incident shock is exact** to 0.1% from 32 cells on, with or without AMR.
+- **AMR follows the uniform mesh of its finest cells**, with 2.2×, 4.3× and 8.1× fewer cell-steps (1, 2, 3 levels) and up to 4.6× less wall time.
+- **The reservoir settles within about 1% of the one-dimensional theory** on every mesh, and does not move towards it as the mesh is
+  refined: waves still cross the two-dimensional reservoir at t = 4–5 (p₅ varies by 1.4–4% between the snapshots averaged).

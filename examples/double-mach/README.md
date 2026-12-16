@@ -1,0 +1,46 @@
+# Double Mach reflection: in-loop block AMR
+
+Woodward & Colella's (1984) problem: a Mach 10 shock in ideal air (γ = 1.4) meets
+a 30° wedge, here the bottom of a rectangle 3.17 × 1 from x = 1/6 on, with the
+shock at 60° to it. The shock's exact motion is imposed along the top
+(`top-bc.lua`). At t = 0.2 (in units of L/a ahead of the shock), a Mach stem, a
+reflected shock and a slipstream meet at the triple point, and a jet runs along the wall.
+
+The AMR base has 48 cells per unit. The sensor is `density_jump`: across the
+slipstream the pressure is continuous.
+
+```
+./run-study.sh uniform 96      # 48, 96, 192, 384 cells per unit
+./run-study.sh amr 3           # base 48 + 3 levels: finest 384 per unit
+./run-study.sh validate
+```
+
+## Checks (`validate.py`)
+
+- **Behind the incident shock:** exact normal-shock values (density ratio 5.714, pressure ratio 116.5).
+- **At the triple point:** exact three-shock theory (`theory.py`). The flow on
+  either side of the slipstream follows from the incident shock and the angle χ at
+  which the triple point leaves the wedge tip. χ is read from each run, so it is an
+  input to this check and is not tested by it.
+- **χ itself** has no exact value. Three-shock theory closes if the stem is
+  straight and normal to the wedge, which gives 7.73°. Here the wall jet pushes the
+  foot of the stem forward, and every mesh gives 9.8–9.9°.
+- **Whole field:** mean |ρ − ρ_ref| / mean ρ_ref behind the shocks, against uniform 384.
+
+## Results (2026-12-16; `lmr run`, 20 threads, one run each)
+
+| Mesh | χ | ρ₂ (theory) | p₂ (theory) | ρ₃ (theory) | ρ diff | Cells at end | Cell-steps | Wall |
+|---|---|---|---|---|---|---|---|---|
+| Uniform 48 | 9.86° | 7.15 (8.22) | 165.5 (195.0) | 8.32 (5.83) | 2.68% | 7,296 | 3.9e6 | 4 s |
+| Uniform 96 | 9.90° | 8.87 (8.23) | 221.3 (195.2) | 6.19 (5.83) | 1.37% | 29,184 | 2.7e7 | 33 s |
+| **AMR, 1 level** | 9.88° | 8.96 (8.23) | 223.8 (195.1) | 6.18 (5.83) | 1.41% | 18,816 | 1.3e7 | 17 s |
+| Uniform 192 | 9.84° | 8.26 (8.22) | 198.8 (194.8) | 5.81 (5.83) | 0.72% | 116,736 | 2.0e8 | 144 s |
+| **AMR, 2 levels** | 9.82° | 8.25 (8.21) | 198.4 (194.7) | 5.79 (5.83) | 0.78% | 45,120 | 5.3e7 | 64 s |
+| Uniform 384 | 9.85° | 8.26 (8.22) | 198.1 (194.9) | 5.84 (5.83) | ref | 466,944 | 1.6e9 | 1,135 s |
+| **AMR, 3 levels** | 9.79° | 8.19 (8.21) | 195.4 (194.5) | 5.78 (5.83) | 0.45% | 106,944 | 2.4e8 | 257 s |
+
+Subscripts: 2 behind the reflected shock, 3 behind the stem, all over the state ahead of the incident shock.
+
+- **Each AMR run is as accurate as the uniform mesh of its finest cells**, against theory and against uniform 384.
+- **The saving grows with depth:** 2.1×, 3.7× and 6.6× fewer cell-steps with 1, 2 and 3 levels, and 2.0×, 2.2× and 4.4× less wall time.
+- **Below 192 cells per unit** the region between the reflected shock and the slipstream is only a few cells wide where it is sampled, so ρ₂ and p₂ mean little there.
