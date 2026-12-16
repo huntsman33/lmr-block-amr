@@ -10,6 +10,7 @@ import std.algorithm;
 import std.array;
 import std.format;
 import std.math;
+import std.random;
 import std.stdio;
 
 import geom;
@@ -241,10 +242,124 @@ void testDeepCopy()
     check(b["x"].array[0].type == JSONType.integer, "integers stay signed");
 }
 
+/// A root from its vertex positions: n^dim cells, vertex (i, j, k) at pos(i/n, j/n, k/n).
+Root rootOf(int id, int dim, int n, Vector3 delegate(double, double, double) pos)
+{
+    immutable int nk = (dim == 3) ? n + 1 : 1;
+    auto g = new StructuredGrid(n + 1, n + 1, nk, format("root%d", id));
+    foreach (k; 0 .. nk) foreach (j; 0 .. n + 1) foreach (i; 0 .. n + 1) {
+        g.vertices[g.single_index(i, j, k)] = pos(cast(double) i / n, cast(double) j / n, cast(double) k / n);
+    }
+    auto r = new Root();
+    r.id = id;
+    r.grid = g;
+    r.nc = [n, n, (dim == 3) ? n : 1];
+    return r;
+}
+
+/**
+ * Neighbours by sampling, as the first version of forest.d found them, for reference: the
+ * leaves around every lattice point on the leaf's surface (f < 0), or strictly inside face f,
+ * and around the points of other roots at the same position (compared with every one).
+ */
+size_t[] sampledNeighbours(const Forest F, size_t li, int f, int otherRoot, const PtRef[] surface, const Vector3[] at)
+{
+    const L = F.leaves[li];
+    auto lo = F.leafLo(L), hi = F.leafHi(L);
+    immutable int fd = f / 2;
+    immutable bool plus = (f % 2) == 1;
+    immutable bool onRootFace = f >= 0 && F.faceOnRootBoundary(li, f);
+    long[3] g = 1;
+    foreach (d; 0 .. F.dim) g[d] = F.bs[d] / 2;
+    bool[size_t] found;
+    for (long z = lo[2]; z <= hi[2]; z += g[2]) for (long y = lo[1]; y <= hi[1]; y += g[1])
+    for (long x = lo[0]; x <= hi[0]; x += g[0]) {
+        long[3] p = [x, y, z];
+        int nOn = 0;
+        foreach (d; 0 .. F.dim) if (p[d] == lo[d] || p[d] == hi[d]) ++nOn;
+        if (nOn == 0) continue;
+        if (f >= 0 && (nOn != 1 || p[fd] != (plus ? hi[fd] : lo[fd]))) continue;
+        if (!onRootFace) foreach (n; F.containing(L.root, p)) if (n != li) found[n] = true;
+        if ((f < 0 || onRootFace) && F.onRootBoundary(L.root, p)) {
+            auto pos = F.position(L.root, p);
+            foreach (q, s; surface) {
+                if (s == PtRef(L.root, p) || distance_between(at[q], pos) > 1e-9) continue;
+                if (f >= 0 && otherRoot >= 0 && s.root != otherRoot) continue;
+                foreach (n; F.containing(s.root, s.p)) if (n != li) found[n] = true;
+            }
+        }
+    }
+    auto res = found.keys;
+    sort(res);
+    return res;
+}
+
+/// Refine random leaves n times (2:1 balanced or not).
+void refineAtRandom(Forest F, int n, bool balanced, ref Random rng)
+{
+    foreach (_; 0 .. n) {
+        auto target = new int[](F.leaves.length);
+        foreach (i, L; F.leaves) {
+            target[i] = L.level + ((L.level < F.maxLevel && uniform01(rng) < 0.15) ? 1 : 0);
+        }
+        if (balanced) balanceTargets(F, target, allNeighbourLists(F));
+        F.setLeaves(applyTargets(F, target));
+    }
+}
+
+void testNeighbourSearch()
+{
+    writeln("Neighbour search against sampling every lattice point");
+    auto rng = Random(1);
+    Root[][string] cases;
+    cases["2D, rotated join"] = twoRotatedRoots(4);
+    cases["2D, ring of one root joined to itself"] = [rootOf(0, 2, 8, (s, t, u) =>
+        Vector3((1.0 + t) * cos(2 * PI * s), (1.0 + t) * sin(2 * PI * s), 0.0))];
+    cases["3D, one root"] = [rootOf(0, 3, 4, (s, t, u) => Vector3(s, t, u))];
+    cases["3D, rotated join"] = [rootOf(0, 3, 4, (s, t, u) => Vector3(s, t, u)),
+                                 rootOf(1, 3, 4, (s, t, u) => Vector3(2.0 - t, s, u))];
+    foreach (name; cases.keys.sort) {
+        auto roots = cases[name];
+        immutable int dim = name.startsWith("2D") ? 2 : 3;
+        foreach (balanced; [true, false]) {
+            auto F = new Forest(dim, 3, [2, 2, (dim == 3) ? 2 : 1], roots);
+            F.setLeaves(F.levelZeroLeaves());
+            refineAtRandom(F, 3, balanced, rng);
+            PtRef[] surface;
+            Vector3[] at;
+            foreach (r; 0 .. cast(int) roots.length) {
+                auto e = F.rootExtent(r);
+                foreach (z; 0 .. e[2] + 1) foreach (y; 0 .. e[1] + 1) foreach (x; 0 .. e[0] + 1) {
+                    long[3] p = [x, y, z];
+                    if (!F.onRootBoundary(r, p)) continue;
+                    surface ~= PtRef(r, p);
+                    at ~= F.position(r, p);
+                }
+            }
+            size_t wrongAll, wrongFace, nJoin, nFiner;
+            // Sampling compares every surface point: on 3D meshes a random subset will do.
+            foreach (i; 0 .. F.leaves.length) {
+                if (F.leaves.length > 400 && uniform01(rng) > 400.0 / F.leaves.length) continue;
+                foreach (m; F.allNeighbours(i)) if (F.leaves[m].level > F.leaves[i].level + 1) ++nFiner;
+                if (F.allNeighbours(i) != sampledNeighbours(F, i, -1, -1, surface, at)) ++wrongAll;
+                foreach (f; 0 .. 2 * dim) foreach (other; [-1, 0]) {
+                    auto nb = F.faceNeighbours(i, f, other);
+                    if (nb != sampledNeighbours(F, i, f, other, surface, at)) ++wrongFace;
+                    if (F.faceOnRootBoundary(i, f)) nJoin += nb.length;
+                }
+            }
+            check(wrongAll == 0 && wrongFace == 0 && (nJoin > 0) == (name != "3D, one root") && (nFiner == 0) == balanced,
+                  format("%s, %s (%d leaves): %d neighbour lists and %d face lists differ", name,
+                         balanced ? "2:1 balanced" : "unbalanced", F.leaves.length, wrongAll, wrongFace));
+        }
+    }
+}
+
 int main()
 {
     testLagrange();
     testForest();
+    testNeighbourSearch();
     testConserveGroup();
     testDeepCopy();
     testPartition();

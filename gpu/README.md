@@ -22,15 +22,15 @@ It is not a solver: ideal gas, inviscid, uniform Cartesian cells, slip walls and
    does, makes the steps 22× slower with 8³ blocks and 144× with 4³ (single precision).
    Each launch costs about 9 µs here (WSL2; native Linux may be cheaper), and a two-level run
    needs 6 to 19 million of them instead of 7 to 8 thousand.
-3. **Single precision is where this GPU pays:** 6.1× faster than 20 CPU threads with 8³ blocks,
-   with the same errors against the exact solution as double precision. In double precision it
-   only matches the CPU (1.1–1.2×): a consumer GPU has very little double-precision hardware.
-   A data-centre GPU would differ, and this does not show by how much.
-4. **With small blocks, the leaf choice on the host becomes the bottleneck:** 4³ blocks need
-   2.7× fewer cell-steps than 8³, but 4.0 of their 5.2 s go to regridding, nearly all of it the
-   leaf choice. At three levels it is worse: 34 of 39 s. 90% of the leaf choice is the search for
-   the neighbours of leaves next to a change (`Forest.allNeighbours`, about 45 µs per leaf),
-   which can be made much cheaper.
+3. **Single precision is where this GPU pays:** about 6× faster than 20 CPU threads, with the
+   same errors against the exact solution as double precision. In double precision it is
+   only level with the CPU (1.1–1.3×): a consumer GPU has very little double-precision
+   hardware. A data-centre GPU would differ, and this does not show by how much.
+4. **Small blocks pay, once the host keeps up.** 4³ blocks need 2.7× fewer cell-steps than 8³.
+   At first the host's leaf choice ate that gain (4.0 of 5.2 s for two levels, 34 of 39 s for
+   three), 90% of it in the search for neighbours. `Forest.allNeighbours` now looks neighbours
+   up directly instead of sampling every lattice point on a leaf's surface: 10× faster there,
+   and the runs take 1.9 and 10.2 s. Regridding is still 40% of both.
 
 ## Results (2026-12-16)
 
@@ -40,12 +40,12 @@ RTX 3050 Ti Laptop (4 GB, 45 W) and Core i7-12700H (20 threads), WSL2. Every run
 
 | Blocks | Precision | GPU | of which regrid | CPU, 20 threads | CPU, 10 threads | GPU against 20 threads |
 |---|---|---|---|---|---|---|
-| 8³ | single | **3.5 s** | 0.9 s | 21.2 s | 30.2 s | 6.1× |
-| 4³ | single | 5.2 s | 4.0 s | 14.5 s | 18.3 s | 2.8× |
-| 4³ | double | 14.7 s | 4.4 s | 18.0 s | 21.9 s | 1.2× |
-| 8³ | double | 26.1 s | 1.5 s | 27.5 s | 37.8 s | 1.1× |
+| 4³ | single | **1.9 s** | 0.8 s | 10.9 s | 15.8 s | 5.6× |
+| 8³ | single | 3.0 s | 0.5 s | 18.6 s | 29.6 s | 6.2× |
+| 4³ | double | 10.6 s | 1.0 s | 13.8 s | 19.1 s | 1.3× |
+| 8³ | double | 24.8 s | 1.0 s | 26.3 s | 38.7 s | 1.1× |
 
-Stepping alone, in single precision, is 7.8× (8³) and 8.3× (4³) faster than 20 threads. One CPU
+Stepping alone, in single precision, is 7.2× (8³) and 8.4× (4³) faster than 20 threads. One CPU
 thread takes 147 s (8³, double).
 
 **Against uniform meshes** (GPU unless stated):
@@ -53,20 +53,19 @@ thread takes 147 s (8³, double).
 | Mesh | Cells at end | Cell-steps | Single | Double |
 |---|---|---|---|---|
 | Uniform 64, 8³ blocks | 262,144 | 1.8e8 | 1.2 s | – |
-| 32 + 1 level, 8³ | 211,968 | 7.3e7 | 0.7 s | 4.9 s |
-| 32 + 1 level, 4³ | 132,224 | 3.7e7 | 0.7 s | 3.0 s |
+| 32 + 1 level, 8³ | 211,968 | 7.3e7 | 0.6 s | 4.5 s |
+| 32 + 1 level, 4³ | 132,224 | 3.7e7 | 0.5 s | 2.6 s |
 | Uniform 128, 8³ blocks | 2,097,152 | 2.5e9 | 15.9 s | 144 s (CPU, 20 threads: 164 s) |
-| 32 + 2 levels, 8³ | 950,272 | 4.1e8 | **3.5 s** | 26.1 s |
-| 32 + 2 levels, 4³ | 548,416 | 1.5e8 | 5.2 s | **14.7 s** |
-| 32 + 3 levels, 8³ | 4,007,424 | 2.2e9 | 20.6 s | – |
-| 32 + 3 levels, 4³ | 2,096,256 | 6.8e8 | 39.3 s | – |
+| 32 + 2 levels, 8³ | 950,272 | 4.1e8 | 3.0 s | 24.8 s |
+| 32 + 2 levels, 4³ | 548,416 | 1.5e8 | **1.9 s** | **10.6 s** |
+| 32 + 3 levels, 8³ | 4,007,424 | 2.2e9 | 16.8 s | – |
+| 32 + 3 levels, 4³ | 2,096,256 | 6.8e8 | **10.2 s** | – |
 
-So two-level AMR beats uniform 128³ by 4.5× in single precision (8³ blocks) and 9.8× in double
-(4³). The faster the stepping, the more the host's share counts.
+So two-level AMR with 4³ blocks beats uniform 128³ by 8× in single precision and 14× in double.
+The faster the stepping, the more the host's share counts.
 
-**Cost per cell-step** hardly depends on the mesh: 0.0063–0.0065 µs in single precision with
-8³ blocks, AMR or uniform, and 0.0083 µs with 4³ (more ghost cells); 0.059–0.061 and 0.069 µs in
-double.
+**Cost per cell-step** hardly depends on the mesh: 0.006–0.007 µs in single precision with
+8³ blocks, AMR or uniform, and 0.008 µs with 4³ (more ghost cells); 0.06 and 0.065 µs in double.
 
 **One launch per block** (`--per-block`), two levels:
 
@@ -82,12 +81,12 @@ are a little higher), in s:
 
 | Phase | 8³ single | 4³ single | 8³ double | 4³ double |
 |---|---|---|---|---|
-| Regrid: leaf choice (host) | 0.67 | **4.04** | 0.64 | 3.81 |
-| Regrid: sensor, transfer, tables | 0.32 | 0.38 | 0.86 | 0.46 |
-| Ghost cells, coarse-fine joins included | 0.81 | 0.51 | 1.53 | 1.01 |
-| Fluxes | 1.16 | 0.62 | **20.7** | **8.24** |
-| Reflux | 0.25 | 0.17 | 0.44 | 0.33 |
-| Update and time step | 0.92 | 0.46 | 1.77 | 0.82 |
+| Regrid: leaf choice (host) | 0.10 | 0.43 | 0.12 | 0.53 |
+| Regrid: sensor, transfer, tables | 0.26 | 0.29 | 0.86 | 0.43 |
+| Ghost cells, coarse-fine joins included | 0.74 | 0.45 | 1.54 | 0.98 |
+| Fluxes | 1.04 | 0.47 | **20.7** | **8.19** |
+| Reflux | 0.20 | 0.11 | 0.51 | 0.30 |
+| Update and time step | 0.84 | 0.41 | 1.76 | 0.79 |
 
 In double precision the flux kernel takes 80% of the 8³ run; everything else stays cheap.
 
@@ -117,13 +116,13 @@ In double precision the flux kernel takes 80% of the 8³ run; everything else st
   calls for porting `lmr-amr` to C++.
 - Put the blocks in one pool and launch each kernel over all of them. `chicken`'s one launch per
   block would have to change first.
-- Speed up the neighbour search (`Forest.allNeighbours` samples every lattice point on a leaf's
-  surface). That would also help `lmr`.
+- The leaf choice is now cheap enough for this GPU (5 ms per regrid at 8,569 blocks). A faster GPU
+  would show it again; it could then run beside the stepping.
 - Not answered here: curvilinear grids, viscous flow, gas models beyond ideal, several GPUs,
   double precision on a data-centre GPU.
 
 **Do not read these times as `lmr` against a GPU.** `lmr` takes about 250 s for the two-level 4³
-run on the same 20 threads, against 18 s for this program's CPU build: it handles general grids, gas
+run on the same 20 threads, against 14 s for this program's CPU build: it handles general grids, gas
 models and physics, with per-cell objects, and this program does none of that. The fair
 GPU-against-CPU comparison is the one above, of the same source.
 

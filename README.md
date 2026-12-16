@@ -55,8 +55,8 @@ Stage E also has a **GPU spike** ([gpu/](gpu/README.md)), a separate program: th
 package's forest and leaf choice on the host, every cell on the device, on the Sedov
 blast. In single precision a laptop RTX 3050 Ti runs it 6× faster than the same source on
 20 CPU threads; in double precision they are level. All blocks must go in one kernel
-launch (one launch per block is 5–144× slower), and with 4³ blocks the leaf choice on the
-host is the bottleneck. `lmr` itself does not run on a GPU.
+launch (one launch per block is 5–144× slower), and small blocks (4³) pay
+only with a fast neighbour search on the host, which the forest now has. `lmr` itself does not run on a GPU.
 
 Stage A, offline steady adaptation: `lmr-amr adapt` runs between steady Newton–Krylov solves:
 1. converge on the base mesh;

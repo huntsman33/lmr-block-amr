@@ -18,7 +18,12 @@
  * corner neighbours across block connections of any orientation without
  * decoding orientation codes. Every leaf corner lies on that lattice, and
  * every face of every leaf has a lattice point strictly inside it, which is
- * what makes sampling the lattice enough to find all neighbours.
+ * what makes sampling the lattice enough to find all neighbours there. The
+ * matches depend on the base grids alone, so they are worked out once.
+ *
+ * Within a root, neighbours are looked up directly: the box of a leaf's own
+ * size next to it is a leaf, or lies in a coarser one, or is split into finer
+ * ones, of which those that touch the leaf are its neighbours.
  */
 
 module lmr.amr.forest;
@@ -101,20 +106,18 @@ public:
             }
             foreach (d; 0 .. 3) r.nLeaf[d] = (d < dim) ? r.nc[d] / bs[d] : 1;
         }
-        buildHash();
+        matchPoints();
     }
 
-    /// A forest over the same roots and settings as `like`, sharing its point hash
-    /// (which depends on the roots alone, and is never changed once built).
+    /// A forest over the same roots and settings as `like`, sharing its point
+    /// matches (which depend on the roots alone, and are never changed once built).
     this(const Forest like)
     {
         dim = like.dim;
         maxLevel = like.maxLevel;
         bs = like.bs;
         roots = cast(Root[]) like.roots;
-        ptHash = cast(PtEntry[][long[3]]) like.ptHash;
-        hashTol = like.hashTol;
-        binSize = like.binSize;
+        matches = cast(PtRef[][PtRef]) like.matches;
     }
 
     // --- Sizes and boxes, in fcu ---
@@ -224,26 +227,12 @@ public:
         return evalIndexSpace(roots[r].grid, f, 1);
     }
 
-    /// The same physical point on other roots (or elsewhere on the same root's boundary).
-    PtRef[] counterparts(int r, const long[3] p) const
+    /// The same physical point on other roots (or elsewhere on the same root's boundary),
+    /// for a lattice point on the boundary of root r.
+    const(PtRef)[] counterparts(int r, const long[3] p) const
     {
-        PtRef[] res;
-        auto pos = position(r, p);
-        auto q = quantise(pos);
-        foreach (dz; -1 .. 2) {
-            foreach (dy; -1 .. 2) {
-                foreach (dx; -1 .. 2) {
-                    long[3] key = [q[0] + dx, q[1] + dy, q[2] + dz];
-                    if (auto lst = key in ptHash) {
-                        foreach (e; *lst) {
-                            if (e.pref.root == r && e.pref.p == p) continue;
-                            if (distance_between(e.pos, pos) < hashTol) res ~= e.pref;
-                        }
-                    }
-                }
-            }
-        }
-        return res;
+        auto m = PtRef(r, p) in matches;
+        return (m is null) ? null : *m;
     }
 
     /// All leaves that touch leaf li across a face, edge or corner (including across roots).
@@ -251,21 +240,30 @@ public:
     {
         const L = leaves[li];
         auto lo = leafLo(L), hi = leafHi(L);
-        bool[size_t] found;
-        foreach (p; latticeOnBox(lo, hi)) {
-            bool onLeafBoundary = false;
-            foreach (d; 0 .. dim) if (p[d] == lo[d] || p[d] == hi[d]) onLeafBoundary = true;
-            if (!onLeafBoundary) continue;
-            foreach (n; containing(L.root, p)) if (n != li) found[n] = true;
-            if (onRootBoundary(L.root, p)) {
-                foreach (cp; counterparts(L.root, p)) {
-                    foreach (n; containing(cp.root, cp.p)) if (n != li) found[n] = true;
+        size_t[] found;
+        found.reserve(32);
+        // Within the root: the boxes of this size around the leaf.
+        foreach (dk; (dim > 2 ? -1 : 0) .. (dim > 2 ? 2 : 1)) {
+            foreach (dj; (dim > 1 ? -1 : 0) .. (dim > 1 ? 2 : 1)) {
+                foreach (di; -1 .. 2) {
+                    if (di == 0 && dj == 0 && dk == 0) continue;
+                    addLeavesIn(L.root, L.level, [L.idx[0] + di, L.idx[1] + dj, L.idx[2] + dk], lo, hi, found);
                 }
             }
         }
-        auto res = found.keys;
-        sort(res);
-        return res;
+        // Across the root's boundary: the leaves around the matching points.
+        auto ext = rootExtent(L.root);
+        foreach (d; 0 .. dim) {
+            foreach (side; 0 .. 2) {
+                if (side == 0 ? (lo[d] != 0) : (hi[d] != ext[d])) continue;
+                long[3] flo = lo, fhi = hi;
+                flo[d] = fhi[d] = (side == 0) ? lo[d] : hi[d];
+                foreach (p; latticeOnBox(flo, fhi)) {
+                    foreach (cp; counterparts(L.root, p)) found ~= containing(cp.root, cp.p);
+                }
+            }
+        }
+        return sortedWithout(found, li);
     }
 
     /**
@@ -282,33 +280,25 @@ public:
         immutable long plane = plus ? hi[fd] : lo[fd];
         auto ext = rootExtent(L.root);
         immutable bool onRootFace = plus ? (plane == ext[fd]) : (plane == 0);
-        // Lattice points strictly inside the face.
         long[3] flo = lo, fhi = hi;
         flo[fd] = plane; fhi[fd] = plane;
-        bool[size_t] found;
+        size_t[] found;
+        if (!onRootFace) {
+            long[3] idx = L.idx;
+            idx[fd] += plus ? 1 : -1;
+            addLeavesIn(L.root, L.level, idx, flo, fhi, found);
+            return sortedWithout(found, li);
+        }
+        // The leaves around the points that match lattice points strictly inside the face.
+        auto g = latticeStep();
+        foreach (d; 0 .. dim) if (d != fd) { flo[d] += g[d]; fhi[d] -= g[d]; }
         foreach (p; latticeOnBox(flo, fhi)) {
-            bool interior = true;
-            foreach (d; 0 .. dim) {
-                if (d == fd) continue;
-                if (p[d] == lo[d] || p[d] == hi[d]) interior = false;
-            }
-            if (!interior) continue;
-            if (!onRootFace) {
-                foreach (n; containing(L.root, p)) {
-                    if (n == li) continue;
-                    auto nlo = leafLo(leaves[n]), nhi = leafHi(leaves[n]);
-                    if (plus ? (nlo[fd] == plane) : (nhi[fd] == plane)) found[n] = true;
-                }
-            } else {
-                foreach (cp; counterparts(L.root, p)) {
-                    if (otherRoot >= 0 && cp.root != otherRoot) continue;
-                    foreach (n; containing(cp.root, cp.p)) if (n != li) found[n] = true;
-                }
+            foreach (cp; counterparts(L.root, p)) {
+                if (otherRoot >= 0 && cp.root != otherRoot) continue;
+                found ~= containing(cp.root, cp.p);
             }
         }
-        auto res = found.keys;
-        sort(res);
-        return res;
+        return sortedWithout(found, li);
     }
 
     /// Is face f of leaf li on its root's boundary?
@@ -339,9 +329,52 @@ public:
 
 private:
     size_t[LeafKey] lookup;
-    PtEntry[][long[3]] ptHash;
-    double hashTol;
-    double binSize;
+    PtRef[][PtRef] matches;   // lattice points on root boundaries that coincide with others
+
+    /**
+     * Add the leaves that cover box idx of the given level of root r, as far as they
+     * touch the closed box [lo, hi] (fcu): the leaf that is the box or contains it,
+     * or else the finer leaves inside it. Nothing is added for a box outside the root.
+     */
+    void addLeavesIn(int r, int level, const long[3] idx, const long[3] lo, const long[3] hi, ref size_t[] found) const
+    {
+        foreach (d; 0 .. dim) if (idx[d] < 0 || idx[d] >= nLeavesAtLevel(r, d, level)) return;
+        foreach_reverse (l; 0 .. level + 1) {
+            immutable int up = level - l;
+            if (auto p = LeafKey(r, l, idx[0] >> up, idx[1] >> up, idx[2] >> up) in lookup) {
+                found ~= *p;
+                return;
+            }
+        }
+        addLeavesInside(r, level, idx, lo, hi, found);
+    }
+
+    /// The part of addLeavesIn for a box that is no leaf and lies in none.
+    void addLeavesInside(int r, int level, const long[3] idx, const long[3] lo, const long[3] hi, ref size_t[] found) const
+    {
+        if (level >= maxLevel) return;
+        foreach (q; 0 .. 1 << dim) {
+            long[3] c = idx;
+            bool touches = true;
+            foreach (d; 0 .. dim) {
+                c[d] = 2 * idx[d] + ((q >> d) & 1);
+                immutable long size = leafSize(d, level + 1);
+                if (c[d] * size > hi[d] || (c[d] + 1) * size < lo[d]) { touches = false; break; }
+            }
+            if (!touches) continue;
+            if (auto p = LeafKey(r, level + 1, c[0], c[1], c[2]) in lookup) found ~= *p;
+            else addLeavesInside(r, level + 1, c, lo, hi, found);
+        }
+    }
+
+    /// The distinct entries of found other than li, in order (in place).
+    static size_t[] sortedWithout(size_t[] found, size_t li)
+    {
+        sort(found);
+        size_t n = 0;
+        foreach (f; found) if (f != li && (n == 0 || found[n-1] != f)) found[n++] = f;
+        return found[0 .. n];
+    }
 
     long[3] latticeStep() const
     {
@@ -365,14 +398,23 @@ private:
         return pts;
     }
 
-    long[3] quantise(const Vector3 pos) const
+    /// Lattice points on the surface of the box [0, ext].
+    long[3][] latticeOnSurface(const long[3] ext) const
     {
-        return [cast(long) floor(pos.x.re / binSize),
-                cast(long) floor(pos.y.re / binSize),
-                cast(long) floor(pos.z.re / binSize)];
+        auto g = latticeStep();
+        long[3][] pts;
+        for (long z = 0; z <= ext[2]; z += g[2]) {
+            immutable bool onZ = dim > 2 && (z == 0 || z == ext[2]);
+            for (long y = 0; y <= ext[1]; y += g[1]) {
+                immutable bool onYZ = onZ || (dim > 1 && (y == 0 || y == ext[1]));
+                for (long x = 0; x <= ext[0]; x += (onYZ ? g[0] : ext[0])) pts ~= [x, y, z];
+            }
+        }
+        return pts;
     }
 
-    void buildHash()
+    /// Match the lattice points on the roots' boundaries by physical position.
+    void matchPoints()
     {
         // The matching tolerance is far below the smallest lattice spacing.
         double hmin = double.infinity;
@@ -390,15 +432,31 @@ private:
             }
         }
         if (!(hmin > 0.0)) throw new Exception("Base grid has a zero-length cell edge.");
-        hashTol = 1.0e-6 * hmin / fcuPerBaseCell();
-        binSize = 4.0 * hashTol;
-        ptHash = null;
+        immutable double tol = 1.0e-6 * hmin / fcuPerBaseCell();
+        immutable double binSize = 4.0 * tol;
+        PtEntry[] pts;
+        uint[][long[3]] bins;
         foreach (ri; 0 .. cast(int) roots.length) {
-            long[3] zero = 0;
-            foreach (p; latticeOnBox(zero, rootExtent(ri))) {
-                if (!onRootBoundary(ri, p)) continue;
+            auto ext = rootExtent(ri);
+            foreach (p; latticeOnSurface(ext)) {
                 auto pos = position(ri, p);
-                ptHash[quantise(pos)] ~= PtEntry(PtRef(ri, p), pos);
+                long[3] key = [cast(long) floor(pos.x.re / binSize),
+                               cast(long) floor(pos.y.re / binSize),
+                               cast(long) floor(pos.z.re / binSize)];
+                bins[key] ~= cast(uint) pts.length;
+                pts ~= PtEntry(PtRef(ri, p), pos);
+            }
+        }
+        matches = null;
+        foreach (key, lst; bins) {
+            foreach (dz; -1 .. 2) foreach (dy; -1 .. 2) foreach (dx; -1 .. 2) {
+                auto other = (dx == 0 && dy == 0 && dz == 0) ? &lst
+                    : ([key[0] + dx, key[1] + dy, key[2] + dz] in bins);
+                if (other is null) continue;
+                foreach (a; lst) foreach (b; *other) {
+                    if (a == b || pts[a].pref == pts[b].pref) continue;
+                    if (distance_between(pts[a].pos, pts[b].pos) < tol) matches[pts[a].pref] ~= pts[b].pref;
+                }
             }
         }
     }

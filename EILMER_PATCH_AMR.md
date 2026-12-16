@@ -491,15 +491,28 @@ Both give the offline results to every printed digit: the wedge β 32.196° (−
 
 | Blocks | Precision | GPU | CPU | Ratio | One launch per block: stepping slower by |
 |---|---|---|---|---|---|
-| 8³ | single | 3.5 s | 21.2 s | 6.1× | 22× |
-| 4³ | single | 5.2 s | 14.5 s | 2.8× | 144× |
-| 4³ | double | 14.7 s | 18.0 s | 1.2× | 31× |
-| 8³ | double | 26.1 s | 27.5 s | 1.1× | 4.9× |
+| 4³ | single | 1.9 s | 10.9 s | 5.6× | 144× |
+| 8³ | single | 3.0 s | 18.6 s | 6.2× | 22× |
+| 4³ | double | 10.6 s | 13.8 s | 1.3× | 31× |
+| 8³ | double | 24.8 s | 26.3 s | 1.1× | 4.9× |
 
 - **Tree-of-blocks AMR suits a GPU.** A cell-step costs the same with AMR as on a uniform mesh, a whole run moves 6–30 MB between host and device, and the joins conserve to round-off.
 - **Packing is not optional.** With one launch per block, as `chicken` has it, the launches dominate. A port through `chicken` would have to start there.
 - **Single precision gives the same errors as double** on this case, and is where a consumer GPU pays.
-- **The host's leaf choice is the next limit.** With 4³ blocks it takes 4 of the 5.2 s, and at three levels regridding takes 34 of 39 s. 90% of it is `Forest.allNeighbours`, called from `carryNeighbours` for the 30% of leaves whose surroundings changed (about 45 µs each): it samples every lattice point on the leaf's surface and collects the hits in a hash table. Looking up the 26 directions directly for leaves inside a root should be much cheaper, and would help `lmr`'s regrids too.
+- **The host's leaf choice was the next limit**, and is fixed (next section): with 4³ blocks it took 4 of 5.2 s, and at three levels regridding took 34 of 39 s.
 - **Not answered:** curvilinear grids, viscous terms, other gas models, several GPUs, and double precision on a data-centre GPU.
 
 **Timing lesson:** wall times taken before 2026-12-16 may be too high. Under WSL2, Windows' standby (which starts when the screen turns off) and the laptop's heat control slow runs several times over. `gpu/run-study.sh` times a short run before and after each measurement. The Sedov and forward-step tables were measured again that way; older tables (Stages A–C and D1) were not.
+
+### Neighbour search (done, 2026-12-16)
+
+`Forest.allNeighbours` and `faceNeighbours` sampled every lattice point (spacing half a block in finest cells) on a leaf's surface, with a hash-table search per level at each, about 45 µs per leaf in 3D. Now:
+- **Within a root** they look the neighbours up: each box of the leaf's own size next to it is a leaf, or lies in a coarser one, or is split into finer ones, of which those that touch the leaf are its neighbours. Nothing is assumed about 2:1 balance.
+- **Across roots** they still go through the lattice points on the shared boundary, but the matches between roots, which depend on the base grids alone, are worked out once, when the forest is built.
+
+**Checks:** a unit test (`testNeighbourSearch`) compares both with the old sampling on 2D and 3D forests, with a rotated join, a ring joined to itself and unbalanced trees: every list is equal. Final snapshots from `lmr` are bit-identical to the old build's: the Sedov blast with two levels (threads, and 4 ranks to t = 0.15) and the forward step with two and three levels.
+
+**Results:**
+- GPU spike, two levels of 4³ blocks: the search takes 0.33 s instead of 3.26 s. Single precision: 5.2 → 1.9 s; three levels: 39 → 10 s.
+- `lmr`, two-level Sedov to t = 0.25, old and new builds in turn (means of three old runs and two new ones; the third new run was slow in every phase, stepping included, so it is left out): the neighbour phase 1.58 → 0.09 s, the boundary phase (which uses `faceNeighbours`) 2.11 → 0.69 s, regridding 19.4 → 15.5 s, and the time loop 120 → 116 s. On the forward step the regrid is too small a part of the run for a difference to show.
+- **What is left in `lmr`'s regrid** is mostly the creation of new blocks: 8.6 of 13.1 s in the phases timed.
