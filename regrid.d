@@ -192,6 +192,18 @@ int amr_block_level(int id)
     return rt.boxes[id].level;
 }
 
+/// How many times the mesh has changed so far (the time step is then checked at once).
+long amr_mesh_changes() { return (rt is null) ? 0 : rt.nChanges; }
+
+/// The cells at each level, over all ranks.
+size_t[] amr_level_cells()
+{
+    auto n = new size_t[](amr_subcycle_max_level() + 1);
+    if (rt is null) return n;
+    foreach (b; rt.boxes) n[rt.haveLeaves ? b.level : 0] += b.ncells();
+    return n;
+}
+
 /// H4: regrid if due. Called at the top of each step, before the time-step size is chosen.
 void amr_regrid_at_step_start()
 {
@@ -263,7 +275,8 @@ void amr_write_snapshot(int tindx)
 
 // --- Settings ---
 
-private AmrRuntime rt;
+// Shared by all threads: worker threads of parallel loops look up block levels through it.
+private __gshared AmrRuntime rt;
 
 private string forestFile(int tindx) { return buildPath(snapshotDirectory(tindx), "amr-forest.json"); }
 
@@ -591,7 +604,7 @@ public:
         int[] newRank;
         if (nranks > 1) {
             newCosts = leafCosts(NF, P, haveLeaves ? costs : null, keptFrom, searched);
-            newRank = partitionBlocks(newCosts, nranks);
+            newRank = partitionLeaves(NF, newCosts);
         } else {
             newRank = new int[](n);
         }
@@ -818,7 +831,7 @@ public:
         int[] newRank = new int[](n);
         if (nranks > 1) {
             rCosts = leafCosts(NF, P, null, null, null);
-            newRank = partitionBlocks(rCosts, nranks);
+            newRank = partitionLeaves(NF, rCosts);
         }
         auto newGrids = new StructuredGrid[](n);
         auto newData = new double[][][](n);
@@ -1196,7 +1209,7 @@ public:
             remove(gname);
         }
         amrReplaceProxies(next);
-        amrBuildHaloPlan();
+        amrBuildHaloPlan((int id) => NF.leaves[id].level);
     }
 
     /// Set the cells' conserved quantities exactly (a block moved from another rank), and decode them.
@@ -1385,6 +1398,15 @@ public:
         writeJSON(buildPath(dir, "base-blocks.json"), base);
         auto bfile = buildPath(lmrCfg.gridDirectory, "amr-boundary.json");
         if (exists(bfile)) copy(bfile, buildPath(dir, "amr-boundary.json"));
+    }
+
+    /// The leaves' ranks by cost, in forest order; group by group if time groups step apart.
+    int[] partitionLeaves(const Forest NF, const double[] cost)
+    {
+        import lmr.amr.subcycle : amr_subcycle_groups;
+        auto groupOf = amr_subcycle_groups();
+        if (groupOf is null || !P.balanceGroups) return partitionBlocks(cost, nranks);
+        return partitionBlocksByGroup(cost, NF.leaves.map!(L => groupOf[L.level]).array, nranks);
     }
 
     void writeSnapshot(int tindx)

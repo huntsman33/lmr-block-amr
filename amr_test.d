@@ -22,7 +22,7 @@ import lmr.amr.gridinterp;
 import lmr.amr.forest;
 import lmr.amr.simfiles : deepCopy;
 import lmr.amr.transfer;
-import lmr.amr.adapt : AmrParams, chooseLeavesFromSensor, allNeighbourLists, carryNeighbours, leafCost, leafCosts, partitionBlocks;
+import lmr.amr.adapt : AmrParams, chooseLeavesFromSensor, allNeighbourLists, carryNeighbours, leafCost, leafCosts, partitionBlocks, partitionBlocksByGroup;
 
 int failures = 0;
 
@@ -226,6 +226,19 @@ void testPartition()
     check(partitionBlocks(eq, 4) == [0, 0, 1, 1, 1, 2, 2, 3, 3, 3], "equal blocks: contiguous, near-even runs");
     check(partitionBlocks(eq, 1).all!(r => r == 0), "one rank: all on rank 0");
     size_t[] uneven = [1000, 64, 64, 64];
+    {
+        // Two groups interleaved in forest order: each spread evenly by itself.
+        auto g = new int[](24);
+        foreach (b; 0 .. 24) g[b] = (b % 3 == 0) ? 0 : 1;
+        auto c = new double[](24);
+        c[] = 2.0;
+        auto rg = partitionBlocksByGroup(c, g, 4);
+        int[4][2] count;
+        foreach (b; 0 .. 24) ++count[g[b]][rg[b]];
+        check(count[0] == [2, 2, 2, 2] && count[1] == [4, 4, 4, 4], "by group: each group spread evenly");
+        check(partitionBlocksByGroup(c[0 .. 4], [0, 0, 0, 1], 4).dup.sort.array == [0, 1, 2, 3],
+              "by group: no rank left without blocks");
+    }
     auto r = partitionBlocks(uneven, 4);
     check(r == [0, 1, 2, 3], "a big block still leaves every rank a block");
 }

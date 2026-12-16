@@ -51,6 +51,8 @@ struct AmrParams {
     // in cell equivalents: cells, plus per prolonged ghost cell, restricted ghost cell
     // and refluxed face (measured on the forward step: 0.12, 0.22 and 0.17); else by count.
     bool balanceCost = true;
+    // With subcycling, time groups step one after another: spread each over the ranks by itself.
+    bool balanceGroups = true;
     double costProlongGhost = 0.12, costRestrictGhost = 0.22, costRefluxFace = 0.17;
 
     void updateFromJSON(JSONValue j)
@@ -76,6 +78,7 @@ struct AmrParams {
         if ("balance" in j && j["balance"].type == JSONType.object) {
             auto b = j["balance"];
             if ("enabled" in b) balanceCost = b["enabled"].type == JSONType.true_;
+            if ("by_group" in b) balanceGroups = b["by_group"].type == JSONType.true_;
             if ("prolong_ghost" in b) costProlongGhost = jsonDouble(b["prolong_ghost"]);
             if ("restrict_ghost" in b) costRestrictGhost = jsonDouble(b["restrict_ghost"]);
             if ("reflux_face" in b) costRefluxFace = jsonDouble(b["reflux_face"]);
@@ -102,6 +105,7 @@ struct AmrParams {
         j["subcycle"] = subcycle;
         JSONValue b = parseJSON("{}");
         b["enabled"] = balanceCost;
+        b["by_group"] = balanceGroups;
         b["prolong_ghost"] = costProlongGhost;
         b["restrict_ghost"] = costRestrictGhost;
         b["reflux_face"] = costRefluxFace;
@@ -596,4 +600,29 @@ int[] partitionBlocks(const double[] cells, int nranks)
         foreach (b; 0 .. cells.length) rank[b] = cast(int) (b * nranks / cells.length);
     }
     return rank;
+}
+
+/**
+ * The same for blocks in groups that step one after another (subcycling): each group is
+ * spread over the ranks by itself, so that no rank waits while a group steps. Falls back to
+ * one partition of all the blocks if a rank would get none.
+ */
+int[] partitionBlocksByGroup(const double[] cost, const int[] group, int nranks)
+{
+    auto rank = new int[](cost.length);
+    if (nranks <= 1 || cost.length == 0) return rank;
+    auto used = new bool[](nranks);
+    foreach (g; 0 .. group.maxElement + 1) {
+        size_t[] ids;
+        foreach (b; 0 .. cost.length) if (group[b] == g) ids ~= b;
+        if (ids.length == 0) continue;
+        double total = 0.0, before = 0.0;
+        foreach (b; ids) total += cost[b];
+        foreach (b; ids) {
+            rank[b] = min(nranks - 1, cast(int) floor((before + 0.5 * cost[b]) * nranks / total));
+            before += cost[b];
+            used[rank[b]] = true;
+        }
+    }
+    return used.all ? rank : partitionBlocks(cost, nranks);
 }
