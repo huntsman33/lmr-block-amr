@@ -33,26 +33,28 @@ line, averaged over the lines and times. The reference is Eilmer's own
 uniform 320 mesh, and the OpenFOAM uniform 160 run (`rhoCentralFoam`) is a
 second comparison. Snapshots of AMR runs are sampled through `lmr-amr snapshot`.
 
-## Results (2026-12-15)
+## Results (2026-12-15; wall times measured again on 2026-12-16)
 
-Shared memory, 20 threads, one run at a time.
+Shared memory, 20 threads, one run at a time. The wall times of uniform 40 and
+320 are the first ones, which ran in Windows' low-power standby and are probably
+too high; the others were measured again with the machine kept awake.
 
 | Mesh | Cells at end (peak) | Steps | Cell-steps | Wall | Standoff | ρ diff vs uniform 320 | vs OpenFOAM 160 |
 |---|---|---|---|---|---|---|---|
-| Uniform 40 | 4,032 | 1,322 | 5.3e6 | 7 s | 0.2830 | 5.43% | 3.99% |
-| Uniform 80 | 16,128 | 2,658 | 4.3e7 | 46 s | 0.2862 | 3.09% | 2.26% |
-| Uniform 160 | 64,512 | 5,359 | 3.5e8 | 234 s | 0.2861 | 1.55% | 2.03% |
-| **AMR 40 + 2 levels** | **39,552 (43,584)** | 5,288 | **1.9e8** | **160 s** | 0.2865 | **1.74%** | **1.47%** |
-| Uniform 320 | 258,048 | 10,847 | 2.8e9 | 1,689 s | 0.2871 | ref | 2.10% |
+| Uniform 40 | 4,032 | 1,322 | 5.3e6 | (7 s) | 0.2830 | 5.43% | 3.99% |
+| Uniform 80 | 16,128 | 2,658 | 4.3e7 | 32 s | 0.2862 | 3.09% | 2.26% |
+| Uniform 160 | 64,512 | 5,359 | 3.5e8 | 183 s | 0.2861 | 1.55% | 2.03% |
+| **AMR 40 + 2 levels** | **39,552 (43,584)** | 5,288 | **1.9e8** | **153 s** | 0.2865 | **1.74%** | **1.47%** |
+| Uniform 320 | 258,048 | 10,847 | 2.8e9 | (1,689 s) | 0.2871 | ref | 2.10% |
 
 - **Accuracy:** AMR, whose finest level is 160 per unit, is nearly as accurate
   as uniform 160 (1.74% against 1.55%). Against OpenFOAM's uniform 160, it is
   closer than Eilmer's own uniform 160.
-- **Cost:** AMR needs 1.8× fewer cell-steps than uniform 160 and 1.46× less wall time.
+- **Cost:** AMR needs 1.8× fewer cell-steps than uniform 160 and 1.2× less wall time.
   - It takes as many time steps, because the finest cells set the global step.
-  - Per cell-step it costs 0.85 µs, against 0.68 µs for uniform 160. Regridding takes 6.3 s (529 regrids, 4%). The rest, 0.81 µs per cell-step, is 1.2× uniform 160's: the overhead of 8×8 blocks (their ghost cells) and the GC.
+  - Per cell-step it costs 0.81 µs, against 0.53 µs for uniform 160. Regridding takes about 6 s (529 regrids, 4%). The rest, 0.78 µs per cell-step, is 1.5× uniform 160's: the overhead of 8×8 blocks (their ghost cells) and the GC.
 - **Refined region at t = 4:** 52% of the domain at level 2 and 34% at level 1.
-- **Before the feature-buffer fix** (Stage D2), blocks next to a feature already at the finest level could coarsen, so the mesh flip-flopped: 25,920 cells at the end, 1.4e8 cell-steps, 162 s and 1.77%. The fix keeps those blocks, which costs 1.3× the cell-steps for the same accuracy and wall time (regrids change less, so they are cheaper).
+- **Before the feature-buffer fix** (Stage D2), blocks next to a feature already at the finest level could coarsen, so the mesh flip-flopped: 25,920 cells at the end, 1.4e8 cell-steps, 162 s and 1.77%. The fix keeps those blocks, which costs 1.3× the cell-steps for the same accuracy and (in those first timings) wall time (regrids change less, so they are cheaper).
 - **The opposite of OpenFOAM:** on the same flow, OpenFOAM's cell-based AMR
   (`amr2`, 1.73% against its own uniform 320) used 1.4× the cell-steps of its
   uniform 160 and ran 2.8× slower. Its 2D refinement splits cells through the
