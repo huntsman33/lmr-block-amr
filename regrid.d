@@ -1322,6 +1322,13 @@ public:
         old.finalize();
         blk.bc[f] = bc;
         bc.post_bc_construction();
+        // A full-face copy marks its ghost cells as interior to the domain (when it is set up), which lets
+        // viscous fluxes average gradients across the face. Behind a wall or a coarse-fine join they are not:
+        // clear the old boundary's marks, or a wall on a reused block loses its shear and heat flux.
+        foreach (i, face; bc.faces) {
+            auto gc = (bc.outsigns[i] == 1) ? face.right_cells : face.left_cells;
+            foreach (c; gc) if (c !is null && c.is_ghost) c.is_interior_to_domain = false;
+        }
         // Faces on physical boundaries reconstruct from the interior only.
         immutable bool interiorOnly = !startsWith(bc.type, "exchange_");
         foreach (face; bc.faces) {
