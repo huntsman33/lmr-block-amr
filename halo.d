@@ -57,7 +57,7 @@ version(mpi_parallel) { import mpi; }
 
 // --- Partners: local blocks or proxies ---
 
-private SFluidBlock[int] proxies;
+private __gshared SFluidBlock[int] proxies; // read by worker threads (boundary effects)
 
 /// Is block id on this rank?
 bool amrBlockIsLocal(int id)
@@ -168,7 +168,29 @@ void amrReplaceProxies(SFluidBlock[int] next)
 // --- The exchange plan ---
 
 /// The cells of block blk behind its face `face`, `layers` deep (flow), or its faces there (flux).
-private struct Item { int blk, face, layers; }
+private struct Item {
+    int blk, face, layers;
+    // When subcycling, the AMR level whose steps need this item: for flow the level of the
+    // block whose ghost cells are filled from it, for fluxes that of the fine block they belong to.
+    int level;
+    size_t count; // doubles in the message
+}
+
+/// Does the step in progress need this item? When subcycling only one time group steps at a time.
+private bool wanted(const Item it)
+{
+    import lmr.amr.coarsefine : amrSubcycleActive;
+    import lmr.amr.subcycle : amr_subcycle_steps_level;
+    return !amrSubcycleActive || amr_subcycle_steps_level(it.level);
+}
+
+/// Doubles in the message of the wanted items.
+private size_t wantedCount(const Item[] items)
+{
+    size_t n = 0;
+    foreach (it; items) if (wanted(it)) n += it.count;
+    return n;
+}
 
 private struct Peer {
     int rank;
@@ -190,8 +212,11 @@ enum int coarseLayers = 2; // a fine ghost is prolonged from a coarse cell and i
  * sends the cells behind its own joined face (fine: four layers and, for the
  * reflux, its face fluxes; coarse: two layers). Both ranks list the same items
  * because every join is described on both of its sides.
+ *
+ * levelOf gives each block's AMR level (for the time groups of subcycling): during a
+ * regrid the new leaves' levels. Without it every block is at level 0.
  */
-void amrBuildHaloPlan()
+void amrBuildHaloPlan(scope int delegate(int) levelOf = null)
 {
     peers = null;
     haloReady = false;
@@ -212,17 +237,18 @@ void amrBuildHaloPlan()
                 foreach (p; partnersOf(blk, to!int(f))) {
                     if (amrBlockIsLocal(p.blk)) continue;
                     immutable int r = GlobalConfig.mpi_rank_for_block[p.blk];
+                    immutable int L = levelOf ? levelOf(blk.id) : 0, Lp = levelOf ? levelOf(p.blk) : 0;
                     if (p.fineSide) {
                         // This block is fine; the partner is coarse.
-                        add(sf, r, Item(blk.id, to!int(f), fineLayers), "sf");
-                        add(sx, r, Item(blk.id, to!int(f), 0), "sx");
-                        add(rf, r, Item(p.blk, p.face, coarseLayers), "rf");
+                        add(sf, r, Item(blk.id, to!int(f), fineLayers, Lp), "sf");
+                        add(sx, r, Item(blk.id, to!int(f), 0, L), "sx");
+                        add(rf, r, Item(p.blk, p.face, coarseLayers, L), "rf");
                     } else if (p.reflux) {
-                        add(rx, r, Item(p.blk, p.face, 0), "rx");
+                        add(rx, r, Item(p.blk, p.face, 0, Lp), "rx");
                     } else {
                         // This block is coarse; the partner is fine.
-                        add(sf, r, Item(blk.id, to!int(f), coarseLayers), "sf");
-                        add(rf, r, Item(p.blk, p.face, fineLayers), "rf");
+                        add(sf, r, Item(blk.id, to!int(f), coarseLayers, Lp), "sf");
+                        add(rf, r, Item(p.blk, p.face, fineLayers, L), "rf");
                     }
                 }
             }
@@ -245,10 +271,10 @@ void amrBuildHaloPlan()
         fluxSize = localFluidBlocks[0].faces[0].F.length;
         version(complex_numbers) { fluxSize *= 2; }
         foreach (ref p; peers) {
-            p.sbuf.length = countCells(p.sendFlow) * fsSize;
-            p.rbuf.length = countCells(p.recvFlow) * fsSize;
-            p.sfbuf.length = countFaces(p.sendFlux) * fluxSize;
-            p.rfbuf.length = countFaces(p.recvFlux) * fluxSize;
+            p.sbuf.length = countItems(p.sendFlow);
+            p.rbuf.length = countItems(p.recvFlow);
+            p.sfbuf.length = countItems(p.sendFlux);
+            p.rfbuf.length = countItems(p.recvFlux);
         }
         haloReady = true;
     }
@@ -262,17 +288,15 @@ private SFluidBlock itemBlock(Item it)
     return b;
 }
 
-private size_t countCells(Item[] items)
+/// Set the size of each item (flow: layers > 0; fluxes: layers = 0); returns the total, in doubles.
+private size_t countItems(Item[] items)
 {
     size_t n = 0;
-    foreach (it; items) n += itemBlock(it).bc[it.face].faces.length * it.layers;
-    return n;
-}
-
-private size_t countFaces(Item[] items)
-{
-    size_t n = 0;
-    foreach (it; items) n += itemBlock(it).bc[it.face].faces.length;
+    foreach (ref it; items) {
+        immutable size_t nf = itemBlock(it).bc[it.face].faces.length;
+        it.count = (it.layers > 0) ? nf * it.layers * fsSize : nf * fluxSize;
+        n += it.count;
+    }
     return n;
 }
 
@@ -373,18 +397,22 @@ void amr_exchange_flow()
         auto rq = new MPI_Request[](2 * peers.length);
         size_t nr = 0;
         foreach (ref p; peers) {
-            if (p.rbuf.length) MPI_Irecv(p.rbuf.ptr, to!int(p.rbuf.length), MPI_DOUBLE, p.rank, 1, amrComm, &rq[nr++]);
+            immutable size_t n = wantedCount(p.recvFlow);
+            if (n) MPI_Irecv(p.rbuf.ptr, to!int(n), MPI_DOUBLE, p.rank, 1, amrComm, &rq[nr++]);
         }
         foreach (ref p; peers) {
-            if (!p.sbuf.length) continue;
             size_t i = 0;
-            foreach (it; p.sendFlow) eachCell(it, (FluidFVCell c) { packFlowState(c.fs, p.sbuf, i); });
-            MPI_Isend(p.sbuf.ptr, to!int(p.sbuf.length), MPI_DOUBLE, p.rank, 1, amrComm, &rq[nr++]);
+            foreach (it; p.sendFlow) {
+                if (wanted(it)) eachCell(it, (FluidFVCell c) { packFlowState(c.fs, p.sbuf, i); });
+            }
+            if (i) MPI_Isend(p.sbuf.ptr, to!int(i), MPI_DOUBLE, p.rank, 1, amrComm, &rq[nr++]);
         }
         MPI_Waitall(to!int(nr), rq.ptr, MPI_STATUSES_IGNORE);
         foreach (ref p; peers) {
             size_t i = 0;
-            foreach (it; p.recvFlow) eachCell(it, (FluidFVCell c) { unpackFlowState(c.fs, p.rbuf, i); });
+            foreach (it; p.recvFlow) {
+                if (wanted(it)) eachCell(it, (FluidFVCell c) { unpackFlowState(c.fs, p.rbuf, i); });
+            }
         }
     }
 }
@@ -392,45 +420,57 @@ void amr_exchange_flow()
 /// H11: bring the fine fluxes of remote joins to the coarse side, then reflux every
 /// local coarse face (under MPI the reflux effects wait for this). Called once the
 /// convective and viscous fluxes and their boundary actions are done.
+///
+/// Subcycling (H8): only the stepping time group's fluxes cross. Joins inside the group are
+/// refluxed at once; at joins between groups the stage's fluxes are recorded, and the coarse
+/// cells are corrected once the finer group has caught up.
 void amr_exchange_fluxes(int gtl)
 {
     import lmr.amr.coarsefine : amrSubcycleActive;
-    if (amrSubcycleActive) {
-        // Subcycling (H8): record the stage's fluxes through the joins; the coarse cells are
-        // corrected once the finer level has caught up.
-        import lmr.amr.subcycle : amr_subcycle_record;
-        amr_subcycle_record(gtl);
-        return;
-    }
     version(mpi_parallel) {
-        if (!GlobalConfig.in_mpi_context) return;
-        if (haloReady && peers.length > 0) {
-            auto rq = new MPI_Request[](2 * peers.length);
-            size_t nr = 0;
-            foreach (ref p; peers) {
-                if (p.rfbuf.length) MPI_Irecv(p.rfbuf.ptr, to!int(p.rfbuf.length), MPI_DOUBLE, p.rank, 2, amrComm, &rq[nr++]);
-            }
-            foreach (ref p; peers) {
-                if (!p.sfbuf.length) continue;
-                size_t i = 0;
-                foreach (it; p.sendFlux) {
-                    foreach (f; itemBlock(it).bc[it.face].faces) foreach (q; 0 .. f.F.length) put(p.sfbuf, i, f.F[q]);
-                }
-                MPI_Isend(p.sfbuf.ptr, to!int(p.sfbuf.length), MPI_DOUBLE, p.rank, 2, amrComm, &rq[nr++]);
-            }
-            MPI_Waitall(to!int(nr), rq.ptr, MPI_STATUSES_IGNORE);
-            foreach (ref p; peers) {
-                size_t i = 0;
-                foreach (it; p.recvFlux) {
-                    foreach (f; itemBlock(it).bc[it.face].faces) foreach (q; 0 .. f.F.length) f.F[q] = take(p.rfbuf, i);
+        if (GlobalConfig.in_mpi_context) {
+            if (haloReady && peers.length > 0) exchangeFluxes();
+            // (While subcycling, localFluidBlocks holds only the stepping group's blocks.)
+            foreach (blk; localFluidBlocks) {
+                foreach (bc; blk.bc) {
+                    foreach (bfe; bc.postConvFluxAction) {
+                        auto x = cast(BFE_AmrReflux) bfe;
+                        if (x && !(amrSubcycleActive && x.deferred)) x.reflux(gtl);
+                    }
                 }
             }
         }
-        foreach (blk; localFluidBlocks) {
-            foreach (bc; blk.bc) {
-                foreach (bfe; bc.postConvFluxAction) {
-                    if (auto x = cast(BFE_AmrReflux) bfe) x.reflux(gtl);
-                }
+    }
+    if (amrSubcycleActive) {
+        import lmr.amr.subcycle : amr_subcycle_record;
+        amr_subcycle_record(gtl);
+    }
+}
+
+version(mpi_parallel) {
+    /// The fluxes of fine faces at joins with coarse blocks on other ranks, to those ranks' proxies.
+    private void exchangeFluxes()
+    {
+        auto rq = new MPI_Request[](2 * peers.length);
+        size_t nr = 0;
+        foreach (ref p; peers) {
+            immutable size_t n = wantedCount(p.recvFlux);
+            if (n) MPI_Irecv(p.rfbuf.ptr, to!int(n), MPI_DOUBLE, p.rank, 2, amrComm, &rq[nr++]);
+        }
+        foreach (ref p; peers) {
+            size_t i = 0;
+            foreach (it; p.sendFlux) {
+                if (!wanted(it)) continue;
+                foreach (f; itemBlock(it).bc[it.face].faces) foreach (q; 0 .. f.F.length) put(p.sfbuf, i, f.F[q]);
+            }
+            if (i) MPI_Isend(p.sfbuf.ptr, to!int(i), MPI_DOUBLE, p.rank, 2, amrComm, &rq[nr++]);
+        }
+        MPI_Waitall(to!int(nr), rq.ptr, MPI_STATUSES_IGNORE);
+        foreach (ref p; peers) {
+            size_t i = 0;
+            foreach (it; p.recvFlux) {
+                if (!wanted(it)) continue;
+                foreach (f; itemBlock(it).bc[it.face].faces) foreach (q; 0 .. f.F.length) f.F[q] = take(p.rfbuf, i);
             }
         }
     }
@@ -452,6 +492,16 @@ void amrAllreduceMax(double[] x)
         if (!GlobalConfig.in_mpi_context || x.length == 0) return;
         ensureComm();
         MPI_Allreduce(MPI_IN_PLACE, x.ptr, to!int(x.length), MPI_DOUBLE, MPI_MAX, amrComm);
+    }
+}
+
+/// Element-wise sum of x over all ranks (in place). Nothing without MPI.
+void amrAllreduceSum(double[] x)
+{
+    version(mpi_parallel) {
+        if (!GlobalConfig.in_mpi_context || x.length == 0) return;
+        ensureComm();
+        MPI_Allreduce(MPI_IN_PLACE, x.ptr, to!int(x.length), MPI_DOUBLE, MPI_SUM, amrComm);
     }
 }
 

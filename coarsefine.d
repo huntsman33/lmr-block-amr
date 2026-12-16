@@ -286,8 +286,20 @@ public:
         auto gm = blk.myConfig.gmodel;
         immutable double epsVA = blk.myConfig.epsilon_van_albada;
         immutable int dim = blk.myConfig.dimensions;
+        // Mass fractions and the temperatures of the energy modes have slopes too.
+        immutable size_t nsp = (gm.n_species > 1) ? gm.n_species : 0, nmd = gm.n_modes, nx = nsp + nmd;
+        void extras(FlowState* fs, number[] x)
+        {
+            foreach (i; 0 .. nsp) x[i] = fs.gas.massf[i];
+            foreach (i; 0 .. nmd) x[nsp + i] = fs.gas.T_modes[i];
+        }
+        if (nx > 0 && xslope.length != stencils.length * dim * nx) {
+            xslope.length = stencils.length * dim * nx;
+            xc.length = nx; xm.length = nx; xp.length = nx;
+        }
         // Slopes per stencil.
         foreach (si, ref st; stencils) {
+            if (nx > 0) extras(st.c.fs, xc);
             number[nq] qc, qm, qp;
             primitives(*(st.c.fs), qc);
             number qq0 = fmax(1e-12, fabs(qc[0]));
@@ -318,6 +330,32 @@ public:
                         slope[si][d][v] = 0.0;
                     }
                 }
+                if (nx > 0) {
+                    auto xs = xslope[(si * dim + d) * nx .. (si * dim + d + 1) * nx];
+                    if (!(haveM && haveP)) { xs[] = to!number(0.0); continue; }
+                    void side(int sd, number[] x)
+                    {
+                        if (d == st.dn && sd == st.acrossSide) {
+                            x[] = to!number(0.0);
+                            number mass = 0.0;
+                            foreach (c; st.across) {
+                                number m = c.fs.gas.rho * c.volume[gtl];
+                                foreach (i; 0 .. nsp) x[i] += m * c.fs.gas.massf[i];
+                                foreach (i; 0 .. nmd) x[nsp + i] += m * c.fs.gas.T_modes[i];
+                                mass += m;
+                            }
+                            foreach (ref v; x) v /= mass;
+                        } else {
+                            extras(st.nbr[d][sd].fs, x);
+                        }
+                    }
+                    side(0, xm);
+                    side(1, xp);
+                    foreach (i; 0 .. nx) {
+                        number q = (i < nsp) ? to!number(1.0) : fmax(1e-12, fabs(xc[i]));
+                        xs[i] = limitedSlope(xc[i] - xm[i], xp[i] - xc[i], q, epsVA);
+                    }
+                }
             }
         }
         // Ghost states.
@@ -334,6 +372,25 @@ public:
             gfs.gas.rho = q[0];
             gfs.vel.set(q[1], q[2], q[3]);
             gfs.gas.p = q[4];
+            if (nx > 0) {
+                number sum = 0.0;
+                foreach (i; 0 .. nx) {
+                    number x = (i < nsp) ? gfs.gas.massf[i] : gfs.gas.T_modes[i - nsp];
+                    number x0 = x;
+                    foreach (d; 0 .. dim) x += xslope[(tg.stencil * dim + d) * nx + i] * tg.off[d];
+                    if (i < nsp) {
+                        x = fmax(0.0, x);
+                        gfs.gas.massf[i] = x;
+                        sum += x;
+                    } else {
+                        gfs.gas.T_modes[i - nsp] = (x.re > 0.0) ? x : x0;
+                    }
+                }
+                foreach (i; 0 .. nsp) {
+                    gfs.gas.massf[i] /= sum;
+                    gfs.gas.rho_s[i] = gfs.gas.massf[i] * gfs.gas.rho;
+                }
+            }
             try {
                 gm.update_thermo_from_rhop(gfs.gas);
                 gm.update_sound_speed(gfs.gas);
@@ -349,6 +406,7 @@ private:
     ProlongStencil[] stencils;
     ProlongTarget[] targets;
     number[nq][3][] slope;
+    number[] xslope, xc, xm, xp; // species and energy modes (none for a single-species gas)
 
     /// Volume-weighted primitives of the fine cells beyond the coarse face (for the slope only).
     void acrossAverage(FluidFVCell[] cells, int gtl, ref number[nq] qa)

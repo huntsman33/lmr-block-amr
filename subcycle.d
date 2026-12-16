@@ -33,7 +33,14 @@
  * The coarse step follows the core's rules (first step, growth by at most 1.5
  * times, dt_max).
  *
- * Shared memory only, for now; explicit update schemes of the form
+ * Under MPI every rank steps every group, with whatever blocks it has there (the core's
+ * increment reduces over all ranks in each stage). The messages of halo.d then carry only
+ * what the stepping group needs: the interpolated states of coarser partners, and the
+ * fluxes of its faces at joins with coarser blocks, which the coarse block's rank records.
+ * The leaves are spread over the ranks group by group, because groups step one after
+ * another (amr_subcycle_groups, used by regrid.d).
+ *
+ * Explicit update schemes of the form
  * U_new = U_old + dt * sum(b_s * dUdt_s) (euler, pc, midpoint, classic_rk3, tvd_rk3,
  * classic_rk4).
  */
@@ -56,9 +63,10 @@ import lmr.fluidfvcell;
 import lmr.globalconfig;
 import lmr.globaldata;
 import lmr.sfluidblock;
-import lmr.simcore_gasdynamic_step : local_cfl_max, local_dt_allow, local_dt_allow_parab;
+import lmr.simcore_gasdynamic_step : determine_time_step_size, local_cfl_max, local_dt_allow, local_dt_allow_parab;
 import lmr.amr.coarsefine : BFE_AmrReflux, amrSubcycleActive;
-import lmr.amr.regrid : amr_block_level, amr_subcycle_enabled, amr_subcycle_max_level;
+import lmr.amr.halo : amrAllreduceMax, amrAllreduceSum;
+import lmr.amr.regrid : amr_block_level, amr_level_cells, amr_mesh_changes, amr_subcycle_enabled, amr_subcycle_max_level;
 
 // --- Checks, at the start of the run ---
 
@@ -67,7 +75,6 @@ void checkSubcycleScope()
 {
     string why;
     if (GlobalConfig.solverMode != SolverMode.transient) why = "it is for transient runs";
-    else if (GlobalConfig.in_mpi_context) why = "it runs in shared memory only, for now (lmr run, not lmr-mpi-run)";
     else if (GlobalConfig.grid_motion != GridMotion.none) why = "the grid must not move";
     else if (GlobalConfig.with_super_time_stepping) why = "super time stepping is not supported";
     else if (GlobalConfig.with_local_time_stepping) why = "local time stepping is not supported";
@@ -102,10 +109,21 @@ double[] stageWeights(GasdynamicUpdate scheme)
  */
 bool amr_subcycle_time_step()
 {
-    if (!amr_subcycle_enabled()) return false;
+    // A regrid can bring in a level finer than any before: check the time step at once, not at
+    // the next multiple of cfl_count, or that level steps at up to twice its limit until then.
+    immutable bool newMesh = amr_mesh_changes() != meshChecked;
+    meshChecked = amr_mesh_changes();
+    if (!amr_subcycle_enabled()) {
+        if (!newMesh || GlobalConfig.cfl_count == 1) return false;
+        immutable int saved = GlobalConfig.cfl_count;
+        GlobalConfig.cfl_count = 1;
+        scope(exit) GlobalConfig.cfl_count = saved;
+        determine_time_step_size();
+        return true;
+    }
     immutable int maxL = amr_subcycle_max_level();
     if (ratio.length != maxL + 1) { ratio.length = maxL + 1; ratio[] = 1; }
-    bool checkNow = ((SimState.step % GlobalConfig.cfl_count) == 0) || (SimState.dt_override > 0.0);
+    bool checkNow = newMesh || ((SimState.step % GlobalConfig.cfl_count) == 0) || (SimState.dt_override > 0.0);
     if (!checkNow) return true;
     double cfl = GlobalConfig.cfl_schedule.interpolate_value(SimState.time) * GlobalConfig.cfl_scale_factor;
     // Each block's allowed step and CFL at its level's current step.
@@ -114,9 +132,11 @@ bool amr_subcycle_time_step()
         double d = SimState.dt_global;
         foreach (L; 0 .. maxL + 1) { d /= ratio[L]; dtOfLevel[L] = d; }
     }
+    auto dtOfBlock = new double[](localFluidBlocksBySize.length);
+    foreach (i, blk; localFluidBlocksBySize) dtOfBlock[i] = dtOfLevel[amr_block_level(blk.id)];
     foreach (i, blk; parallel(localFluidBlocksBySize, 1)) {
         if (!blk.active) continue;
-        double[3] r = blk.determine_time_step_size(dtOfLevel[amr_block_level(blk.id)], cfl, (SimState.step > 0));
+        double[3] r = blk.determine_time_step_size(dtOfBlock[i], cfl, (SimState.step > 0));
         local_dt_allow[i] = r[0];
         local_cfl_max[i] = r[1];
         local_dt_allow_parab[i] = r[2];
@@ -137,6 +157,18 @@ bool amr_subcycle_time_step()
     work[] = 0.0;
     foreach (blk; localFluidBlocks) {
         if (blk.active) work[amr_block_level(blk.id)] += blk.cells.length;
+    }
+    // Over all ranks: the smallest limits, the largest CFL, the total work.
+    {
+        auto x = new double[](maxL + 3);
+        foreach (L; 0 .. maxL + 1) x[L] = -allow[L];
+        x[maxL + 1] = -SimState.dt_allow_parab;
+        x[maxL + 2] = SimState.cfl_max;
+        amrAllreduceMax(x);
+        foreach (L; 0 .. maxL + 1) allow[L] = -x[L];
+        SimState.dt_allow_parab = -x[maxL + 1];
+        SimState.cfl_max = x[maxL + 2];
+        amrAllreduceSum(work);
     }
     // Try every set of ratios (1 or 2 per level; 1 for empty levels). For each, the coarse
     // step is the largest every level's own limit allows, with the core's rules on top; keep
@@ -194,9 +226,23 @@ int amr_subcycle_finest_substeps()
     return p;
 }
 
+/// The time group of each level if the last ratios chosen subcycle, else null (every level
+/// steps together). The same on every rank.
+int[] amr_subcycle_groups()
+{
+    if (!amr_subcycle_enabled() || amr_subcycle_finest_substeps() == 1) return null;
+    return groupsOf(ratio);
+}
+
+/// Are the blocks of this level the ones stepping now?
+bool amr_subcycle_steps_level(int level)
+{
+    return stepping >= 0 && level < groupOf.length && groupOf[level] == stepping;
+}
+
 // --- Hook H8b: the subcycled step ---
 
-/// Seconds, substeps and cell-steps per level, over the run (LMR_AMR_VERBOSE reports them).
+/// Seconds (this rank), substeps and cell-steps (all ranks) per level, over the run (LMR_AMR_VERBOSE reports them).
 __gshared double[] subcycleSeconds;
 __gshared long[] subcycleSubsteps;
 __gshared long[] subcycleCellSteps;
@@ -241,8 +287,9 @@ bool amr_subcycled_step(void function() increment)
 
 // --- Hooks inside the increment ---
 
-/// H10 (shared memory): before the ghost cells of the stepping group are filled, set the
-/// coarser group's partners to their state interpolated to this stage's time.
+/// H10: before the ghost cells of the stepping group are filled, set the
+/// coarser group's partners on this rank to their state interpolated to this stage's time
+/// (halo.d then sends it on to the fine blocks of other ranks).
 void amr_subcycle_interpolate()
 {
     if (stepping <= 0) return;
@@ -268,7 +315,7 @@ void amr_subcycle_interpolate()
     }
 }
 
-/// H11 (shared memory): record this stage's fluxes through the joins between the stepping
+/// H11: record this stage's fluxes through the joins between the stepping
 /// group and its neighbours in time: on the coarse side (joins with the next finer group)
 /// and on the fine side (joins with the next coarser group).
 void amr_subcycle_record(int gtl)
@@ -320,12 +367,26 @@ shared static this()
     forceSubcycling = environment.get("LMR_AMR_SUBCYCLE_FORCE", "0") == "1";
 }
 
+__gshared long meshChecked; // mesh changes at the last time-step check
 __gshared int[] ratio;       // per level: substeps per substep of the level above
 __gshared int[] groupOf;     // per level: its time group
+__gshared size_t[] levelCells; // per level: its cells, over all ranks
 __gshared Group[] groups;
 __gshared double[] weights;
 __gshared int stepping = -1; // the group being stepped (-1: none)
 __gshared int stageNo;
+
+/// The time group of each level for these ratios: a level with ratio 1 steps with the level above.
+int[] groupsOf(const int[] r)
+{
+    auto g = new int[](r.length);
+    int ng = 0;
+    foreach (L; 0 .. r.length) {
+        if (L == 0 || r[L] > 1) ++ng;
+        g[L] = ng - 1;
+    }
+    return g;
+}
 
 void setUpGroups()
 {
@@ -337,14 +398,11 @@ void setUpGroups()
         subcycleSubsteps.length = maxL + 1; subcycleSubsteps[] = 0;
         subcycleCellSteps.length = maxL + 1; subcycleCellSteps[] = 0;
     }
-    // Levels into groups: a level with ratio 1 steps with the level above.
-    groupOf.length = maxL + 1;
-    int ng = 0;
+    groupOf = groupsOf(ratio);
+    levelCells = amr_level_cells();
     int[] gratio;
-    foreach (L; 0 .. maxL + 1) {
-        if (L == 0 || ratio[L] > 1) { gratio ~= ratio[L]; ++ng; }
-        groupOf[L] = ng - 1;
-    }
+    foreach (L; 0 .. maxL + 1) if (L == 0 || ratio[L] > 1) gratio ~= ratio[L];
+    immutable int ng = to!int(gratio.length);
     // Keep each partner's Uold buffer across steps while the block is still a partner.
     number[][FluidBlock] oldBuf;
     foreach (ref gp; groups) foreach (ref p; gp.partners) oldBuf[p.blk] = p.Uold;
@@ -385,7 +443,8 @@ void advance(int g, double t, double dt, void function() increment)
     if (g >= groups.length) return;
     auto gp = &groups[g];
     immutable bool finer = (g + 1 < groups.length) && anyBlocksFrom(g + 1);
-    if (gp.blocks.length) {
+    // Every rank steps every group that has blocks anywhere: the increment is collective.
+    if (groupCells(g) > 0) {
         import core.time : MonoTime;
         immutable MonoTime t0 = MonoTime.currTime;
         if (finer) {
@@ -420,11 +479,10 @@ void advance(int g, double t, double dt, void function() increment)
         immutable double sec = (MonoTime.currTime - t0).total!"usecs" / 1.0e6;
         // Book the time to the group's coarsest level, the cell-steps to each block's level.
         foreach (L; 0 .. groupOf.length) if (groupOf[L] == g) { subcycleSeconds[L] += sec; break; }
-        bool[] seen = new bool[](groupOf.length);
-        foreach (blk; gp.blocks) {
-            immutable int L = amr_block_level(blk.id);
-            subcycleCellSteps[L] += blk.cells.length;
-            if (!seen[L]) { seen[L] = true; ++subcycleSubsteps[L]; }
+        foreach (L; 0 .. groupOf.length) {
+            if (groupOf[L] != g || levelCells[L] == 0) continue;
+            subcycleCellSteps[L] += levelCells[L];
+            ++subcycleSubsteps[L];
         }
     }
     if (finer) {
@@ -453,15 +511,19 @@ void countPlainStep()
         subcycleCellSteps.length = maxL + 1; subcycleCellSteps[] = 0;
     }
     ++plainSteps;
-    foreach (blk; localFluidBlocks) {
-        if (!blk.active) continue;
-        subcycleCellSteps[amr_block_level(blk.id)] += blk.cells.length;
-    }
-    foreach (L; 0 .. maxL + 1) ++subcycleSubsteps[L];
+    foreach (L, n; amr_level_cells()) { subcycleCellSteps[L] += n; ++subcycleSubsteps[L]; }
 }
 
 bool anyBlocksFrom(int g)
 {
-    foreach (k; g .. groups.length) if (groups[k].blocks.length) return true;
+    foreach (k; g .. groups.length) if (groupCells(to!int(k)) > 0) return true;
     return false;
+}
+
+/// The cells of group g, over all ranks.
+size_t groupCells(int g)
+{
+    size_t n = 0;
+    foreach (L; 0 .. groupOf.length) if (groupOf[L] == g) n += levelCells[L];
+    return n;
 }

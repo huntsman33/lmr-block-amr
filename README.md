@@ -49,7 +49,8 @@ about 9–11× less wall time, and 4 MPI ranks are bit-identical to shared memor
 
 Stage E: **subcycling** (hook H8). With `config.amr.subcycle = true`,
 each level of a transient run steps with its own time step where that saves
-work, and stays conservative to round-off.
+work, and stays conservative to round-off. It runs in shared memory and under MPI,
+with bit-identical results.
 
 Stage E also has a **GPU spike** ([gpu/](gpu/README.md)), a separate program: the
 package's forest and leaf choice on the host, every cell on the device, on the Sedov
@@ -90,7 +91,6 @@ Limitations:
 - Structured base blocks only.
 - Curved-boundary snapping is 2D only.
 - In-loop runs do not support history cells, loads, solid blocks or moving grids.
-- Subcycling runs in shared memory only.
 
 These remain open.
 
@@ -138,7 +138,7 @@ config.amr = {enabled=true, max_level=2, block_size={8, 8}, f_refine=0.1, f_coar
 ```
 
 For a **transient** run, that is all: `lmr run` regrids every `regrid_interval`
-steps (default 10; a multiple of `cfl_count`). Each snapshot keeps its own
+steps (default 10). Each snapshot keeps its own
 blocks. `lmr` built with `WITH_AMR=1` reads every snapshot with its own blocks
 (hook H6), so the usual commands work on the run directly: `lmr snapshot2vtk -a`
 gives a ParaView time series in which the mesh changes from frame to frame, and
@@ -183,14 +183,15 @@ to write an `mpimap` for a fixed adapted mesh.
 mpirun -np 4 lmr-mpi-run
 ```
 
-**Subcycling** (`subcycle = true`, transient runs in shared memory with an
-explicit scheme) lets coarse levels take longer steps than fine ones. Every
+**Subcycling** (`subcycle = true`, transient runs with an explicit scheme,
+in shared memory or under MPI) lets coarse levels take longer steps than fine ones. Every
 `cfl_count` steps the runtime picks, for each level, one or two substeps per
 step of the level above, so as to do the least work per unit of simulated time;
 plain stepping is one of the choices, so subcycling is used only where it pays.
 The gain is at most the inverse of the finest level's share of the cell-steps:
 on the Mach 3 step it saved 2% of the cell-steps with two levels and 14% with
-three (and 14% of the wall time with three, none with two), at the same accuracy. `regrid_interval` then counts substeps of the
+three, at the same accuracy. With three levels that was 16% of the wall time on
+4 MPI ranks and 4% on 20 threads; with two levels, nothing. `regrid_interval` then counts substeps of the
 finest level.
 
 For a **steady** run, either adapt in the loop, with `steady_cycles` in
