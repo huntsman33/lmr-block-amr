@@ -8,6 +8,9 @@ lmrsnap.py: read the rawbinary snapshots of lmr runs, with or without in-loop AM
   flat_wall(s, mu, k)         shear, heat flux and pressure along a flat wall at y = 0
   cost(case)                  steps, cells at the end, peak cells, cell-steps, wall time
   steady_cost(case)           the same for a steady run, and its last relative residual
+  history(case)               each history point's data, a dict of columns per point
+  loads(case)                 the surface loads: time and, per boundary group, a dict of columns over all its faces
+  force(faces)                the total force on those faces, pressure plus shear
 """
 
 import json
@@ -112,6 +115,46 @@ class Snapshot:
                 r *= 2
             out[k] = best
         return out
+
+
+def history(case, part=-1):
+    """Per history point: its columns. A restart starts a new file (part 0, 1, ...; -1 the last)."""
+    d = os.path.join(case, "lmrsim", "hist")
+    files = {}
+    for f in os.listdir(d):
+        m = re.fullmatch(r"hc-(\d+)-.*\.dat\.(\d+)", f)
+        files.setdefault(int(m.group(1)), {})[int(m.group(2))] = os.path.join(d, f)
+    out = []
+    for ih in sorted(files):
+        f = files[ih][sorted(files[ih])[part]]
+        names = open(f).readline().split()
+        out.append(dict(zip(names, np.loadtxt(f, skiprows=1, ndmin=2).T)))
+    return out
+
+
+def loads(case):
+    """
+    The surface loads, a list of (time, {group: columns}) over the loads times. lmr writes one file per block
+    face, and with in-loop AMR the blocks differ from one time to the next: here they are joined.
+    """
+    d = os.path.join(case, "lmrsim", "loads")
+    out = []
+    for line in open(os.path.join(d, "loads-metadata")).readlines()[1:]:
+        k, t = line.split()[:2]
+        groups, names = {}, None
+        for f in sorted(os.listdir(os.path.join(d, k))):
+            g = re.fullmatch(r"blk-\d+-bndry-\d+-(.*)\.dat", f).group(1)
+            f = os.path.join(d, k, f)
+            names = open(f).readline().split()
+            groups.setdefault(g, []).append(np.loadtxt(f, skiprows=1, ndmin=2))
+        out.append((float(t), {g: dict(zip(names, np.concatenate(a).T)) for g, a in groups.items()}))
+    return out
+
+
+def force(c):
+    """The force (x, y, z) on faces from loads(): pressure plus shear, per unit depth in 2D."""
+    a = c["area"] * c["outsign"]
+    return np.array([np.sum(a * (c["p"] * c["n." + d] + c["tau_wall." + d])) for d in "xyz"])
 
 
 def cost(case):

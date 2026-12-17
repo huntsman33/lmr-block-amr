@@ -1,0 +1,60 @@
+diff --git a/src/lmr/history.d b/src/lmr/history.d
+index 0a8e22d..cb41e4f 100644
+--- a/src/lmr/history.d
++++ b/src/lmr/history.d
+@@ -94,6 +94,12 @@ void writeHistoryCellsToFiles(double sim_time)
+         auto writer = appender!string();
+         formattedWrite(writer, "%.18e %s\n", sim_time, cell.historyDataAsString());
+         string basicName = historyFilename(ih, blkId, cellId);
++        version(amr) {
++            // H13: in-loop AMR moves a history point to another block and cell as the mesh
++            // changes; its file keeps the name it was created with (src/lmr/amr/regrid.d).
++            import lmr.amr.regrid : amr_history_filename;
++            basicName = amr_history_filename(ih, basicName);
++        }
+         string nameWithoutDir = basicName.split("/")[2];
+         auto numberOfExistingHistFiles = walkLength(dirEntries(lmrCfg.historyDir, nameWithoutDir~".*", SpanMode.shallow));
+         string fname = format("%s.%d", basicName, numberOfExistingHistFiles-1);
+diff --git a/src/lmr/timemarching.d b/src/lmr/timemarching.d
+index c0f44ca..9a3e284 100644
+--- a/src/lmr/timemarching.d
++++ b/src/lmr/timemarching.d
+@@ -681,8 +681,17 @@ int integrateInTime(double targetTimeAsRequested)
+                 writeHistoryCellsToFiles(SimState.time);
+                 SimState.history_just_written = true;
+                 SimState.t_history = nextXxxxTime(SimState.time, GlobalConfig.dt_history);
+-                GC.collect();
+-                GC.minimize();
++                bool collectNow = true;
++                version(amr) {
++                    // H14: a full collection takes 0.1-1 s on the heap of an in-loop AMR run, far longer
++                    // than the write; the collector then runs when it needs to.
++                    import lmr.amr.regrid : amr_in_loop;
++                    collectNow = !amr_in_loop();
++                }
++                if (collectNow) {
++                    GC.collect();
++                    GC.minimize();
++                }
+             }
+ 
+             if (GlobalConfig.write_loads &&
+@@ -692,8 +701,16 @@ int integrateInTime(double targetTimeAsRequested)
+                 SimState.loads_just_written = true;
+                 SimState.current_loads_tindx = SimState.current_loads_tindx + 1;
+                 SimState.t_loads = nextXxxxTime(SimState.time, GlobalConfig.dt_loads);
+-                GC.collect();
+-                GC.minimize();
++                bool collectNow = true;
++                version(amr) {
++                    // H14: as for the history cells.
++                    import lmr.amr.regrid : amr_in_loop;
++                    collectNow = !amr_in_loop();
++                }
++                if (collectNow) {
++                    GC.collect();
++                    GC.minimize();
++                }
+             }
+ 
+             /* RJG, 2024-02-12  commented out during initial testing.

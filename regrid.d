@@ -8,6 +8,8 @@
  *                                                  time-step size is chosen (R15)
  *   H5  amr_write_snapshot()                       writeSnapshotFiles_timemarching (timemarching.d)
  *   H12 amr_base_mpimap()                          initLocalBlocks (init.d): the base blocks' MPI map
+ *   H13 amr_history_filename()                     history.d: one file per history point, whatever its cell
+ *   H14 amr_in_loop()                              history and loads output (timemarching.d): no forced collection
  *
  * Every regrid_interval steps the pressure-jump sensor is evaluated on the
  * live cells (across joins through the ghost cells, which hold the neighbours'
@@ -43,9 +45,17 @@
  * afresh only where the leaves across it or their ranks changed, and
  * coarse-fine joins reach other ranks through proxies (halo.d).
  *
+ * History cells: a history point is a fixed place. After every change of the mesh
+ * it moves to the cell whose centre is nearest (the core's own rule at prep), on
+ * whichever rank holds it, and keeps writing to the file named after its base
+ * cell; the pos and vol columns tell which cell each line came from.
+ *
+ * Loads: the leaves carry the boundary groups of their base blocks, so the core
+ * writes one file per leaf face on a group's boundary, under the block ids of that
+ * moment. The faces summed for run-time loads are listed again after each change.
+ *
  * Scope: transient (time-marching) runs, structured fluid blocks, fixed grids,
- * no solid blocks, history cells, loads or block marching; under MPI, an
- * explicit update scheme.
+ * no solid blocks or block marching; under MPI, an explicit update scheme.
  */
 
 module lmr.amr.regrid;
@@ -65,6 +75,7 @@ import std.path;
 import std.process : environment;
 import std.stdio;
 import std.string;
+import std.typecons : tuple;
 
 import geom;
 import nm.number;
@@ -274,6 +285,19 @@ void amr_write_snapshot(int tindx)
     rt.writeSnapshot(tindx);
 }
 
+/**
+ * H13: the file of history point ih. The core names it after the block and cell the
+ * point is in, which change with the mesh; it stays named after the base cell instead.
+ */
+string amr_history_filename(size_t ih, string fileName)
+{
+    if (rt is null || ih >= rt.histBase.length) return fileName;
+    return historyFilename(ih, rt.histBase[ih][0], rt.histBase[ih][1]);
+}
+
+/// H14: is in-loop AMR on? The core then skips its full garbage collection after each history or loads write.
+bool amr_in_loop() { return rt !is null; }
+
 // --- Settings ---
 
 // Shared by all threads: worker threads of parallel loops look up block levels through it.
@@ -410,6 +434,7 @@ public:
         amrBarrier();
         workDir = buildPath(workTop, format("rank-%d", me));
         mkdirRecurse(workDir);
+        initHistoryPoints();
         if (snapshotStart > 0 && snapshotIsAdapted(snapshotStart)) restore(snapshotStart);
         if (cfg.is_master_task) startRegridLog(snapshotStart);
         if (cfg.is_master_task) {
@@ -702,6 +727,9 @@ public:
         rebuildBlocks(NF, keptFrom, newRank, globalBlocks.dup, newGrids, newData, newU0);
         // 7. The runtime's own view of the new blocks.
         adopt(NF, newRank, newNbrs, newCosts);
+        followHistoryPoints();
+        listRunTimeLoadFaces();
+        mark("history+loads");
         nCreated += n - nKept;
         nDropped += nOld - nKept;
         ++nChanges;
@@ -775,6 +803,117 @@ public:
         rankOf = newRank;
         F = NF;
         haveLeaves = true;
+    }
+
+    // --- History cells and run-time loads ---
+
+    size_t[2][] histBase;   // the base block and cell of each history point, as prep chose them
+    double[3][] histPos;    // where it is: the place asked for, or the centre of that base cell
+
+    /// The places of the history points, while the blocks are still the base blocks.
+    void initHistoryPoints()
+    {
+        alias cfg = GlobalConfig;
+        immutable size_t nh = cfg.hcells.length;
+        if (nh == 0) return;
+        auto xyz = new double[](3 * nh);
+        xyz[] = 0.0;
+        foreach (ih; 0 .. nh) {
+            immutable size_t b = cfg.hcells[ih][0], c = cfg.hcells[ih][1];
+            histBase ~= [b, c];
+            if (rankOf[b] != me) continue;
+            auto cells = (cast(FluidBlock) globalBlocks[b]).cells;
+            if (c >= cells.length) {
+                throw new Exception(format("AMR: history cell %d is not in block %d (%d cells).", c, b, cells.length));
+            }
+            xyz[3 * ih] = cells[c].pos[0].x.re;
+            xyz[3 * ih + 1] = cells[c].pos[0].y.re;
+            xyz[3 * ih + 2] = cells[c].pos[0].z.re;
+        }
+        amrAllreduceSum(xyz);
+        foreach (ih; 0 .. nh) histPos ~= [xyz[3 * ih], xyz[3 * ih + 1], xyz[3 * ih + 2]];
+        // Points given by place (setHistoryPoint{x=,y=,z=}): amr.lua keeps it, so that the point
+        // closes in on it as the mesh is refined.
+        auto j = readJSON(buildPath(lmrCfg.simDir, "amr", "amr.json"));
+        if ("history_points" !in j) return;
+        auto given = j["history_points"].array;
+        if (given.length != nh) {
+            throw new Exception(format("AMR: amr.json has %d history points, but the run has %d. Run lmr prep-sim again.",
+                                       given.length, nh));
+        }
+        foreach (ih, p; given) {
+            if (p.array.length == 3) foreach (d; 0 .. 3) histPos[ih][d] = jsonDouble(p.array[d]);
+        }
+    }
+
+    /**
+     * Move each history point to the cell of the current mesh whose centre is nearest.
+     * A point often lies as near to several cells (a base cell's centre is a corner of
+     * its children): the first of them in forest order is taken, so that the choice does
+     * not depend on round-off or on the number of ranks.
+     */
+    void followHistoryPoints()
+    {
+        alias cfg = GlobalConfig;
+        immutable size_t nh = histPos.length;
+        if (nh == 0) return;
+        immutable size_t nlb = localFluidBlocks.length;
+        double dist2(FluidFVCell cell, size_t ih) {
+            immutable double dx = cell.pos[0].x.re - histPos[ih][0], dy = cell.pos[0].y.re - histPos[ih][1];
+            immutable double dz = (dim == 3) ? cell.pos[0].z.re - histPos[ih][2] : 0.0;
+            return dx * dx + dy * dy + dz * dz;
+        }
+        // The smallest distance (squared) over all ranks, kept negative for the reduction.
+        auto near = new double[][](nlb, nh);
+        foreach (i, blk; parallel(localFluidBlocks, 1)) {
+            near[i][] = double.infinity;
+            foreach (cell; blk.cells) foreach (ih; 0 .. nh) near[i][ih] = fmin(near[i][ih], dist2(cell, ih));
+        }
+        auto best = new double[](nh);
+        best[] = -double.infinity;
+        foreach (row; near) foreach (ih; 0 .. nh) best[ih] = fmax(best[ih], -row[ih]);
+        amrAllreduceMax(best);
+        // The first block and cell at that distance, allowing for round-off in the positions.
+        auto pick = new double[](2 * nh);
+        pick[] = -double.infinity;
+        bool close(double d2, size_t ih, double cellSize) {
+            return sqrt(d2) <= sqrt(-best[ih]) + 1.0e-6 * cellSize;
+        }
+        double sizeOf(FluidFVCell cell) { return cell.L_min.re; }
+        foreach (ih; 0 .. nh) {
+            foreach (i, blk; localFluidBlocks) {
+                if (!close(near[i][ih], ih, sizeOf(blk.cells[0]))) continue;
+                pick[2 * ih] = fmax(pick[2 * ih], -to!double(blk.id));
+            }
+        }
+        amrAllreduceMax(pick);
+        foreach (ih; 0 .. nh) {
+            immutable int b = to!int(-pick[2 * ih]);
+            if (rankOf[b] != me) continue;
+            foreach (c, cell; (cast(FluidBlock) globalBlocks[b]).cells) {
+                if (!close(dist2(cell, ih), ih, sizeOf(cell))) continue;
+                pick[2 * ih + 1] = to!double(c);
+                break;
+            }
+        }
+        amrAllreduceMax(pick);
+        foreach (ih; 0 .. nh) {
+            cfg.hcells[ih][0] = to!size_t(-pick[2 * ih]);
+            cfg.hcells[ih][1] = to!size_t(pick[2 * ih + 1]);
+        }
+    }
+
+    /// The faces summed for run-time loads, as the core's initRunTimeLoads lists them.
+    void listRunTimeLoadFaces()
+    {
+        foreach (name, grp; runTimeLoadsByName) {
+            runTimeLoads[grp].surfaces.length = 0;
+            foreach (iblk, blk; localFluidBlocks) {
+                foreach (ibndry, bndry; blk.bc) {
+                    if (bndry.group == name) runTimeLoads[grp].surfaces ~= tuple(iblk, ibndry);
+                }
+            }
+        }
     }
 
     /**
@@ -851,6 +990,7 @@ public:
         keptFrom[] = -1;
         rebuildBlocks(NF, keptFrom, newRank, globalBlocks.dup, newGrids, newData, new double[][][](n));
         adopt(NF, newRank, rNbrs, rCosts);
+        followHistoryPoints(); // the core lists the faces for run-time loads after this
         if (cfg.is_master_task) {
             writefln("AMR: restored the %d blocks (%d cells, up to level %d) of snapshot %d in %.2f s",
                      n, n * ncells, leaves.map!(L => L.level).maxElement, tindx, sw.peek.total!"usecs" / 1.0e6);
@@ -1385,8 +1525,6 @@ public:
         no(cfg.nSolidBlocks > 0, "solid blocks");
         no(cfg.grid_motion != GridMotion.none, "moving grids");
         no(cfg.block_marching, "block marching");
-        no(cfg.hcells.length > 0, "history cells");
-        no(cfg.write_loads || cfg.compute_run_time_loads, "loads");
         no(cfg.udf_source_terms, "user-defined source terms");
         no(cfg.solve_electric_field, "the electric field solver");
         no(cfg.n_ghost_cell_layers != 2, "n_ghost_cell_layers other than 2");

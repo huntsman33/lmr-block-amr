@@ -135,6 +135,19 @@ local function jsonValue(v)
    end
 end
 
+-- History points given by place: remember the place itself. Prep turns it into a base cell,
+-- but a refined mesh can come closer to it (regrid.d moves the point after every regrid).
+amr._historyPoints = {}
+
+if type(setHistoryPoint) == "function" and type(historyCells) == "table" and not amr._hpWrapped then
+   local setHistoryPointWithoutAMR = setHistoryPoint
+   setHistoryPoint = function(args)
+      setHistoryPointWithoutAMR(args)
+      if args.x then amr._historyPoints[#historyCells] = {args.x, args.y, args.z or 0.0} end
+   end
+   amr._hpWrapped = true
+end
+
 function amr.writeConfig(s)
    local dir = lmrconfig.lmrCfg["config-directory"] .. "/amr"
    os.execute("mkdir -p " .. dir)
@@ -143,6 +156,10 @@ function amr.writeConfig(s)
    local bs = {}
    for d = 1, 3 do bs[d] = math.tointeger(s.block_size[d] or s.block_size[#s.block_size]) end
    s.block_size = bs
+   if historyCells and #historyCells > 0 then
+      s.history_points = {}
+      for i = 1, #historyCells do s.history_points[i] = amr._historyPoints[i] or {} end
+   end
    f:write(jsonValue(s) .. "\n")
    f:close()
    print("AMR settings written to " .. fileName)
