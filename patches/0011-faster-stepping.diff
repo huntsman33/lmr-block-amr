@@ -1,0 +1,53 @@
+diff --git a/src/lmr/makefile b/src/lmr/makefile
+--- a/src/lmr/makefile
++++ b/src/lmr/makefile
+@@ -206,7 +206,11 @@ ifeq ($(DMD), ldc2)
+         FAST_DFLAGS := -w -g -O1 -release -enable-inlining -boundscheck=off --d-version=flavour_fast
+     else
+         # The usual FAST flags for linux.
+-        FAST_DFLAGS := -w -g -O2 -release -enable-inlining -boundscheck=off --d-version=flavour_fast
++        # OPT and MCPU tune them: make FLAVOUR=fast OPT=-O3 MCPU=x86-64-v3 (AVX2) or MCPU=native.
++        # A program built with MCPU runs only on processors that have those instructions.
++        OPT ?= -O2
++        MCPU ?=
++        FAST_DFLAGS := -w -g $(OPT) $(if $(MCPU),-mcpu=$(MCPU)) -release -enable-inlining -boundscheck=off --d-version=flavour_fast
+     endif
+     ifeq ($(PLATFORM), linux)
+ 	# Full link-time optimization does not play nicely on macOS
+diff --git a/src/lmr/simcore_gasdynamic_step.d b/src/lmr/simcore_gasdynamic_step.d
+--- a/src/lmr/simcore_gasdynamic_step.d
++++ b/src/lmr/simcore_gasdynamic_step.d
+@@ -881,6 +881,24 @@ void sts_gasdynamic_explicit_increment_with_fixed_grid()
+ } // end sts_gasdynamic_explicit_increment_with_fixed_grid()
+ 
+ 
++/**
++ * Does anything read the face flow states set by set_face_flowstates_to_averages_from_cells()
++ * before the convective-flux calculation writes them again?
++ *
++ * In a structured-grid block, the first- and second-order flux calculations start by setting
++ * the state of every face from its own left and right states, so only a shock detector, which
++ * runs between the two, uses the averages. The other flux calculations always get them.
++ */
++@nogc
++bool face_averages_needed(FluidBlock blk)
++{
++    return blk.grid_type != Grid_t.structured_grid
++        || GlobalConfig.do_shock_detect
++        || blk.myConfig.interpolation_order > 2
++        || blk.myConfig.flux_calculator == FluxCalculator.asf
++        || blk.myConfig.flux_calculator == FluxCalculator.adaptive_ausmdv_asf;
++}
++
+ void gasdynamic_explicit_increment_with_fixed_grid()
+ {
+     if (GlobalConfig.reacting && GlobalConfig.chemistry_update == ChemistryUpdateMode.integral) {
+@@ -958,7 +976,7 @@ void gasdynamic_explicit_increment_with_fixed_grid()
+                 }
+             }
+             foreach (blk; parallel(localFluidBlocksBySize,1)) {
+-                if (blk.active) { blk.set_face_flowstates_to_averages_from_cells(); }
++                if (blk.active && face_averages_needed(blk)) { blk.set_face_flowstates_to_averages_from_cells(); }
+             }
+             // Phase 04 MPI
+             // We've put this detector step here because it needs the ghost-cell data

@@ -133,9 +133,11 @@ These remain open.
   | `0006-amr-post-processing-hook` | `FlowSolution` (`flowsolution.d`) reads an adapted snapshot with its own blocks, so `snapshot2vtk`, `extract-line`, `probe-flow` and the rest work on in-loop runs (H6) |
   | `0007-amr-base-mpimap-hook` | `initLocalBlocks` (`init.d`): with in-loop AMR, a base-block `mpimap` that does not fit the number of MPI ranks gives way to the package's own spread, so runs start and restart on any number of ranks (H12) |
   | `0008-amr-newton-krylov-hooks` | `newtonkrylovsolver.d`: set-up and restart (H3), regrid when a cycle is due and start the new mesh afresh (H7), regrid instead of stopping while cycles remain (H7), each snapshot's block layout and whole-directory snapshot rotation (H5), and the MPI reflux in the residual (H11) |
-
   | `0009-amr-subcycling-hook` | `timemarching.d`: with subcycling, the AMR driver chooses the coarse time step and steps each level itself (H8) |
   | `0010-amr-history-hooks` | `history.d`: a history point keeps one file while its cell changes with the mesh (H13); `timemarching.d`: no forced garbage collection after each history or loads write in in-loop runs (H14) |
+  | `0011-faster-stepping` | not an AMR hook, and works without it: the explicit fixed-grid step skips a face average that structured blocks overwrite before use, and the makefile takes `OPT` and `MCPU` |
+
+  For a faster `lmr`, add `OPT=-O3 MCPU=x86-64-v3` to the second command (any processor with AVX2). With `0011` this is 1.2–1.4× faster, with identical results (`EILMER_PATCH_AMR.md` §17).
 
   An `lmr` without `WITH_AMR=1` rejects the conservative joins as an unknown effect type; use `lmr-amr adapt --joins=mapped` with it.
 
