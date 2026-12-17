@@ -603,7 +603,7 @@ A run on many MPI ranks needs at least as many base blocks as ranks, so the base
 
 A profile of `lmr`'s explicit step (forward step and Sedov, uniform and AMR, one core) found 16–21% of the time in `set_face_flowstates_to_averages_from_cells`. In a structured block, the first- and second-order flux calculations set every face's flow state again before anything but a shock detector reads it.
 
-**Change** (`patches/0011`, not an AMR hook): `gasdynamic_explicit_increment_with_fixed_grid` skips the average in structured blocks unless a shock detector runs (the adaptive flux calculators switch one on), the order is above two, or the flux calculator is an ASF one. Unstructured blocks are unchanged. The makefile also takes `OPT` (default `-O2`, as before) and `MCPU` (default none).
+**Change** (`patches/0011`, not an AMR hook): `gasdynamic_explicit_increment_with_fixed_grid` skips the average in structured blocks unless the shock detector runs in that stage, the order is above two, or the flux calculator is an ASF one. The adaptive flux calculators, gdtk's default among them, switch the detector on, but it runs only in the first stage of a step, so the later stages still skip. Reported as [gdtk issue 187](https://github.com/gdtk-uq/gdtk/issues/187). Unstructured blocks are unchanged. The makefile also takes `OPT` (default `-O2`, as before) and `MCPU` (default none).
 
 **Speed,** built with `OPT=-O3 MCPU=x86-64-v3`, ms per step, best of three:
 
@@ -619,9 +619,11 @@ A profile of `lmr`'s explicit step (forward step and Sedov, uniform and AMR, one
 | EAST nozzle (two-temperature), 1 level | 1 | 15.0 | 10.6 | 1.41× |
 | Lehr's sphere (hydrogen), 1 level | 1 | 65.4 | 45.4 | 1.44× |
 
-The first three were timed with a trial build whose skip also required an inviscid run. On all 20 threads of the laptop the gain is smaller (0–20%).
+The first three were timed with a trial build whose skip also required an inviscid run. None of these cases uses the shock detector. With it on, skipping the later stages alone gains 1.09× on the forward step with AMR and 1.07× on the viscous Hakkinen case (`adaptive_hanel_ausmdv`, one core). On all 20 threads of the laptop the gain is smaller (0–20%).
 
-**Checks:** 14 cases give byte-identical snapshots and loads with the old and the new build: viscous, reacting and two-temperature flow, a shock detector, first and third order, subcycling, 3D, and two steady Newton–Krylov runs (which do not use the changed step, only the new compiler settings). The package's tests pass. Not tested: user-defined boundary conditions, turbulence, MHD, mixed structured and unstructured blocks.
+**Checks:** 14 cases give byte-identical snapshots and loads with the old and the new build: viscous, reacting and two-temperature flow, a shock detector, first and third order, subcycling, 3D, and two steady Newton–Krylov runs (which do not use the changed step, only the new compiler settings). The final version, which also skips the later stages when the detector is on, was checked the same way on 12 cases, one with the detector frozen partway. The package's tests pass. Not tested: user-defined boundary conditions, MHD, mixed structured and unstructured blocks.
+
+On gdtk's `master` without the AMR (16459d48), the same change gives byte-identical snapshots on ten runs of gdtk's own examples, including a turbulent one and two on unstructured grids.
 
 Wall times quoted elsewhere in this document and in the examples are from before this change.
 
