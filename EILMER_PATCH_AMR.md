@@ -527,3 +527,36 @@ Both give the offline results to every printed digit: the wedge β 32.196° (−
 - GPU spike, two levels of 4³ blocks: the search takes 0.33 s instead of 3.26 s. Single precision: 5.2 → 1.9 s; three levels: 39 → 10 s.
 - `lmr`, two-level Sedov to t = 0.25, old and new builds in turn (means of three old runs and two new ones; the third new run was slow in every phase, stepping included, so it is left out): the neighbour phase 1.58 → 0.09 s, the boundary phase (which uses `faceNeighbours`) 2.11 → 0.69 s, regridding 19.4 → 15.5 s, and the time loop 120 → 116 s. On the forward step the regrid is too small a part of the run for a difference to show.
 - **What is left in `lmr`'s regrid** is mostly the creation of new blocks: 8.6 of 13.1 s in the phases timed.
+
+## 14. Stage F status: stress cases (done, 2026-12-17)
+
+Eight transient cases with known solutions, each run with in-loop AMR and on uniform meshes. Tables are in each example's README; subcycling under MPI, also Stage F, is in §13.
+
+| Case | Reference | AMR against the uniform mesh of its finest cells | Cell-steps | Wall time |
+|---|---|---|---|---|
+| Double Mach reflection, 3 levels | three-shock theory | within 0.45% | 6.6× fewer | 4.4× less |
+| Reflected shock tunnel, 3 levels | one-dimensional theory | same errors | 8.1× fewer | 4.6× less |
+| Oblique detonation, 2 levels | exact solution | same error (0.48%) | 3.0× fewer | 2.2× less |
+| Scramjet inlet, 3 levels | oblique-shock theory | same errors | 2.5× fewer | 1.7× less |
+| Flat plate, 2 levels | similarity solution | same within 0.3% | 2.3× fewer | 1.6× less |
+| Shock / boundary-layer interaction, 2 levels | Hakkinen's measurements | separation within 0.01 mm | 1.4× fewer | 1.1× less |
+| EAST nozzle, two-temperature, 2 levels | Sharma's measurements | T_v within 1.0%, p within 0.3% | 2.9× fewer | 2.5× less |
+| Lehr's reacting sphere, 2 levels | Lehr's photograph | standoff within 0.001 R | 1.7× fewer | 1.3× less |
+
+**What the cases showed about the AMR:**
+- **It reproduces the uniform mesh of its finest cells,** in inviscid, viscous, reacting and two-temperature flow. The EAST nozzle is the exception: its throat is refined by one level only.
+- **The saving depends on how much of the domain needs refining.** It is large for thin moving features, and small when boundary layers, shocks and flames fill the domain, or when the base mesh is already clustered where it matters. With one level AMR was slower than the uniform mesh on the flat plate and the boundary-layer interaction.
+- **One fault found and fixed** (`regrid.d`): wall blocks reused across a regrid kept the flag `is_interior_to_domain` on their ghost cells, and lost their wall shear. Only viscous gradients read it, so the earlier, inviscid results are not affected.
+- **Jump sensors do not see smooth expansions.** The EAST throat needed a threshold of 3% instead of 10%.
+- **Viscous flow under MPI** is bit-identical on 4 ranks and 1 (flat plate).
+
+**What does not agree with its reference, on uniform meshes as well:**
+- Hakkinen's bubble: the flow separates 4–5 mm early, and refining makes the bubble longer. Cause not tested.
+- The EAST reservoir: 4% low in pressure and 3% in temperature against one-dimensional theory.
+- Lehr's sphere: not converged with the mesh. With 3 levels the shock is within 1.5% R (rms) of the photograph.
+- The flat plate's heat flux: not converged; its error halves with the cell size.
+- Steady Newton–Krylov stalls on the plate and the inlet with or without AMR, so these cases march in time.
+
+**A fault in gdtk, not fixed:** the reactor for multi-temperature gases takes its relaxation rates from modal temperatures that it updates only between substeps, so its error control does nothing, and it diverges when the time step exceeds about the relaxation time. The EAST case caps `config.dt_max`.
+
+**Not run (over 4 hours on this machine, estimated):** double Mach at a uniform 960 cells per unit (about 6 h), Lehr's sphere on uniform 256 (about 4½ h) and with 4 levels (about 8 h).

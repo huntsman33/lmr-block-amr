@@ -89,6 +89,8 @@ Validation: [examples/](examples/), with theory comparisons and cost tables.
 | Scramjet inlet, Mach 6, two ramps | Base 16 + 3 levels matches uniform 128 against oblique-shock theory in every region (isolator pressure 0.17% against 0.18%), with 2.5× fewer cell-steps and 1.7× less wall time; see [examples/scramjet-inlet](examples/scramjet-inlet/README.md) |
 | Laminar flat plate, Mach 2.9, viscous | Base 24 + 2 levels matches uniform 96 (wall shear within 0.4% of the similarity solution, uniform 0.7%), with 2.3× fewer cell-steps and 1.6× less wall time; the heat flux is not converged on either; see [examples/flat-plate](examples/flat-plate/README.md) |
 | Shock / laminar boundary-layer interaction, Mach 2 | Base 32 + 2 levels matches uniform 128 (separation within 0.01 mm) but costs nearly as much (1.4× fewer cell-steps, 1.1× less wall time). On every mesh that resolves the layer the bubble is longer than Hakkinen's measured one: separation is 4–5 mm early; see [examples/hakkinen-swbli](examples/hakkinen-swbli/README.md) |
+| EAST shock-tunnel nozzle, two-temperature nitrogen | Vibrational temperatures within 0.026 of the reservoir temperature (rms) of Sharma's measurements with base + 2 levels, as on the uniform mesh 4× finer than the base, with 2.9× fewer cell-steps and 2.5× less wall time; the reservoir pressure is 4% below one-dimensional theory on every mesh; see [examples/east-nozzle](examples/east-nozzle/README.md) |
+| Lehr's sphere, Mach 3.55 in hydrogen–oxygen | Base 32 + 2 levels matches uniform 128 with 1.7× fewer cell-steps and 1.3× less wall time, but both put the bow shock too far out; 3 levels put it within 1.5% of the nose radius (rms) of Lehr's photograph. Not converged with the mesh; see [examples/lehr-sphere](examples/lehr-sphere/README.md) |
 
 Limitations:
 - Under MPI, coarse-fine joins need a steady (Newton–Krylov) run or a transient
@@ -231,7 +233,7 @@ For steady runs on fine structured meshes, set `config.epsilon_van_albada = 1.0e
 | `adapt.d` | the adaptation core shared by `lmr-amr` and `lmr`: leaf choice, child grids, leaf boundary conditions |
 | `coarsefine.d`, `halo.d`, `regrid.d`, `subcycle.d`, `post.d`, `amr_files.mk` | the AMR runtime compiled into `lmr` (`WITH_AMR=1`): conservative coarse-fine joins, their MPI halo, in-loop regrid and restart, subcycling, and post-processing of adapted snapshots |
 | `lua/amr.lua` | prep-time module (`config.amr`, curved-boundary data) |
-| `examples/` | wedge, cone and sphere (steady), forward step, Sedov blast, double Mach reflection, shock tunnel, oblique detonation, scramjet inlet, flat plate and shock / boundary-layer interaction (transient) validation studies |
+| `examples/` | wedge, cone and sphere (steady), forward step, Sedov blast, double Mach reflection, shock tunnel, oblique detonation, scramjet inlet, flat plate, shock / boundary-layer interaction, two-temperature nozzle and reacting sphere (transient) validation studies |
 | `amr_test.d` | unit tests (`make test`) |
 | `gpu/` | the GPU spike (Stage E2): a CUDA/OpenMP test program, not part of `lmr` |
 | `tests/` | the curved-boundary snapping test |
