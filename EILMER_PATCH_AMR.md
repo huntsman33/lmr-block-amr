@@ -598,3 +598,31 @@ A run on many MPI ranks needs at least as many base blocks as ranks, so the base
 **Checks:** `tests/leaf-sized-base` (fails before the fix). The Sedov blast, two levels to t = 0.04, on 512 base blocks of 4³ cells is byte-identical in shared memory and on 4 and 10 ranks, and agrees with 64 base blocks to round-off (1.4e-15 of the range).
 
 **Open:** the core's `lmr prep-grid` gets slow with many blocks: 2 s for 64, about 2 minutes for 512 (it grows with the square of the number).
+
+## 17. Faster stepping in the core (2026-12-17)
+
+A profile of `lmr`'s explicit step (forward step and Sedov, uniform and AMR, one core) found 16–21% of the time in `set_face_flowstates_to_averages_from_cells`. In a structured block, the first- and second-order flux calculations set every face's flow state again before anything but a shock detector reads it.
+
+**Change** (`patches/0011`, not an AMR hook): `gasdynamic_explicit_increment_with_fixed_grid` skips the average in structured blocks unless a shock detector runs (the adaptive flux calculators switch one on), the order is above two, or the flux calculator is an ASF one. Unstructured blocks are unchanged. The makefile also takes `OPT` (default `-O2`, as before) and `MCPU` (default none).
+
+**Speed,** built with `OPT=-O3 MCPU=x86-64-v3`, ms per step, best of three:
+
+| Case | Ranks | Before | After | Gain |
+|---|---|---|---|---|
+| Forward step, uniform 160 | 1 | 95.0 | 66.7 | 1.42× |
+| Forward step, 40 + 2 levels | 1 | 32.3 | 24.1 | 1.34× |
+| Sedov, 32 + 2 levels | 1 | 172 | 126 | 1.36× |
+| Hakkinen (viscous), uniform 64 | 1 | 20.4 | 16.1 | 1.27× |
+| Hakkinen (viscous), uniform 64 | 4 | 8.5 | 7.1 | 1.20× |
+| Hakkinen (viscous), 32 + 2 levels | 1 | 33.4 | 27.4 | 1.22× |
+| Oblique detonation, 64 + 1 level | 1 | 17.1 | 12.5 | 1.37× |
+| EAST nozzle (two-temperature), 1 level | 1 | 15.0 | 10.6 | 1.41× |
+| Lehr's sphere (hydrogen), 1 level | 1 | 65.4 | 45.4 | 1.44× |
+
+The first three were timed with a trial build whose skip also required an inviscid run. On all 20 threads of the laptop the gain is smaller (0–20%).
+
+**Checks:** 14 cases give byte-identical snapshots and loads with the old and the new build: viscous, reacting and two-temperature flow, a shock detector, first and third order, subcycling, 3D, and two steady Newton–Krylov runs (which do not use the changed step, only the new compiler settings). The package's tests pass. Not tested: user-defined boundary conditions, turbulence, MHD, mixed structured and unstructured blocks.
+
+Wall times quoted elsewhere in this document and in the examples are from before this change.
+
+**Where the rest goes:** flux and reconstruction are 40–50% of a step; ghost cells, exchange and boundaries 5% on 32² blocks and 25% on 4³ leaves; coarse-fine joins 1–2%. On one core `lmr` costs the same per cell in cache and out of it, so memory bandwidth is not the first limit.
