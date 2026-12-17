@@ -586,3 +586,15 @@ Eight transient cases with known solutions, each run with in-loop AMR and on uni
 | Wedge, steady, 2 cycles | Wall pressure behind the shock within 0.004% of theory. The force is 0.4% low, from the first cells at the corner. |
 
 **A supervisor script changes the last digits.** With `config.udf_supervisor_file`, the core encodes every cell's conserved quantities again at each step, with or without AMR. Runs on different numbers of ranks then agree to round-off instead of exactly, because a block that changes rank carries its conserved quantities.
+
+## 16. Bases split for many ranks (2026-12-17)
+
+A run on many MPI ranks needs at least as many base blocks as ranks, so the base is split finely. With base blocks of exactly one leaf, the first regrids stopped with an error (`AmrRestrict: ... 0 fine faces, expected 4`), in shared memory too.
+
+**Cause:** the forest's roots held the base blocks' own grids. A leaf-sized base block can be reused for another leaf, which wrote that leaf's vertices into the root's grid. Later children of the root were then placed wrongly. Larger base blocks are never reused, so they were not affected, and none of the stored studies used leaf-sized ones.
+
+**Fix:** each root has its own copy of the base grid (`regrid.d`).
+
+**Checks:** `tests/leaf-sized-base` (fails before the fix). The Sedov blast, two levels to t = 0.04, on 512 base blocks of 4³ cells is byte-identical in shared memory and on 4 and 10 ranks, and agrees with 64 base blocks to round-off (1.4e-15 of the range).
+
+**Open:** the core's `lmr prep-grid` gets slow with many blocks: 2 s for 64, about 2 minutes for 512 (it grows with the square of the number).

@@ -108,7 +108,7 @@ regrids and the coarse-fine joins.
   `SEDOV_FREFINE`, `SEDOV_FCOARSEN`, `SEDOV_REGRID`, `SEDOV_CFL`, `SEDOV_TEND`,
   `SEDOV_DTPLOT`, `SEDOV_FLUX`; `SEDOV_AMR=0` gives the fixed base mesh. See
   `job.lua`.
-- **MPI:** `NP=4 ./run-study.sh amr` splits the base into 8 blocks and runs
+- **MPI:** `NP=4 ./run-study.sh amr` splits the base into enough blocks (8 here) and runs
   `mpirun -np 4 lmr-mpi-run`. On that base, two levels to t = 0.15 on 4 ranks
   are bit-identical to shared memory at every snapshot (up to 3,669 blocks), at
   about the same speed as 20 threads (89 s against 82 s).
