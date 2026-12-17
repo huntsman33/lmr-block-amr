@@ -50,7 +50,13 @@ uniform() {
 
 amr() {
     local dir="$STUDY/amr${1:-}" split=1
-    [ -n "${NP:-}" ] && split=2
+    if [ -n "${NP:-}" ]; then # at least one base block per rank, each a whole number of leaves
+        local n=$(( ${SEDOV_N:-32} / ${SEDOV_BS:-4} )) s
+        for (( s = 2; s <= n; s++ )); do
+            (( n % s == 0 && s * s * s >= NP )) && { split=$s; break; }
+        done
+        (( split > 1 )) || { echo "a $n^3-leaf base cannot be split over $NP ranks" >&2; exit 1; }
+    fi
     prep_case "$dir" "${SEDOV_N:-32}" "$split" 1
     local wall; wall=$(solve run.log)
     summary "amr${1:-}" "$wall"

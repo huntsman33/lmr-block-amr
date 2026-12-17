@@ -246,7 +246,7 @@ For steady runs on fine structured meshes, set `config.epsilon_van_albada = 1.0e
 | `examples/` | wedge, cone and sphere (steady), forward step, Sedov blast, double Mach reflection, shock tunnel, oblique detonation, scramjet inlet, flat plate, shock / boundary-layer interaction, two-temperature nozzle and reacting sphere (transient) validation studies |
 | `amr_test.d` | unit tests (`make test`) |
 | `gpu/` | the GPU spike (Stage E2): a CUDA/OpenMP test program, not part of `lmr` |
-| `tests/` | the curved-boundary snapping test |
+| `tests/` | run tests: curved-boundary snapping, history and loads, base blocks of one leaf |
 | `patches/` | changes needed in the gdtk core |
 
 In gdtk itself, this directory would sit at `src/lmr/amr`, and `lua/amr.lua` at `src/lmr/lua-modules/amr.lua`.

@@ -400,7 +400,9 @@ public:
             auto r = new Root();
             r.id = b;
             // Every rank needs every base grid (for the forest); remote ones come from their files.
-            r.grid = (rankOf[b] == me) ? sb.grid
+            // A copy, not the block's own grid: a leaf-sized base block is later reused for another
+            // leaf, which overwrites its grid.
+            r.grid = (rankOf[b] == me) ? new StructuredGrid(sb.grid)
                 : readStructuredGrid(gridFilename(lmrCfg.initialFieldDir, b), cfg.grid_format);
             r.blockJson = deepCopy(cfgData["block_" ~ to!string(b)]);
             r.gridMeta = parseJSON("{}");
