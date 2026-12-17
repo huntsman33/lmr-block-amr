@@ -54,6 +54,8 @@ The cost is refinement granularity, plus ghost-cell overhead, which grows as blo
 | H10 | `simcore_exchange.d`, end of `exchange_ghost_cell_boundary_data` (built in Stage C) | `amr_exchange_flow`: under MPI, refresh this rank's proxies of the coarse-fine partners on other ranks. |
 | H11 | `simcore_gasdynamic_step.d`, explicit fixed-grid step, before the time derivatives (built in Stage C); and the Newton–Krylov residual (Stage D) | `amr_exchange_fluxes`: under MPI, bring the fine fluxes of remote joins over, then reflux every coarse face. |
 | H12 | `init.d`, `initLocalBlocks` (built in Stage C, `patches/0007`) | `amr_base_mpimap`: with in-loop AMR, a base-block `mpimap` that does not fit the number of MPI ranks is replaced by the package's own spread of the base blocks, so runs start and restart on any number of ranks. |
+| H13 | `history.d`, `writeHistoryCellsToFiles` (`patches/0010`) | `amr_history_filename`: a history point's file keeps the name of its base cell while the point moves from cell to cell. |
+| H14 | `timemarching.d`, after a history or loads write (`patches/0010`) | `amr_in_loop`: skip the core's full garbage collection there in in-loop runs. |
 | — | `makefile` (built in Stage B) | `WITH_AMR=1` adds `-version=amr` and the sources listed in `$(AMR_DIR)/amr_files.mk`. |
 
 - **Coarse-fine ghost cells and fluxes need H9.** The first plan was to append the package's own `GhostCellEffect` and `BoundaryFluxEffect` objects to the plain action lists of `BoundaryCondition`, with no hook. But the boundary conditions of a block are built from the runtime config as the block is constructed, and the effects a join needs are best named in that config (`lmr-amr` writes them, and later the regrid will). So the factories must know them. H9 is two five-line `version(amr)` blocks.
@@ -318,7 +320,7 @@ AMR is nearly as accurate as uniform 160, with 2.4× fewer cell-steps and 1.45×
 Building new blocks costs about 3 ms each (allocation), which is why retired blocks are reused.
 
 **Open:**
-- Not supported in the loop: history cells, loads, solid blocks, moving grids, user-defined source terms.
+- Not supported in the loop (history cells and loads since then, §15): solid blocks, moving grids, user-defined source terms.
 - MPI (Stage C). Steady NK runs still adapt offline (H7, Stage D).
 - The base blocks are tiled into leaves at step 0. The snapshot 0000 written by prep keeps the base layout.
 - Away from the regrids, the 8×8 leaves cost about 1.5× more per cell-step than 32×32 blocks (1.02 against 0.68 µs), mostly in their ghost cells.
@@ -557,6 +559,30 @@ Eight transient cases with known solutions, each run with in-loop AMR and on uni
 - The flat plate's heat flux: not converged; its error halves with the cell size.
 - Steady Newton–Krylov stalls on the plate and the inlet with or without AMR, so these cases march in time.
 
-**A fault in gdtk, not fixed:** the reactor for multi-temperature gases takes its relaxation rates from modal temperatures that it updates only between substeps, so its error control does nothing, and it diverges when the time step exceeds about the relaxation time. The EAST case caps `config.dt_max`.
+**A fault in gdtk, reported as [issue 186](https://github.com/gdtk-uq/gdtk/issues/186):** the reactor for multi-temperature gases takes its relaxation rates from modal temperatures that it updates only between substeps, so its error control does nothing, and it diverges when the time step exceeds about the relaxation time. The EAST case caps `config.dt_max`.
 
 **Not run (over 4 hours on this machine, estimated):** double Mach at a uniform 960 cells per unit (about 6 h), Lehr's sphere on uniform 256 (about 4½ h) and with 4 levels (about 8 h).
+
+## 15. History cells and loads in the loop (done, 2026-12-17)
+
+**History cells.** The core names a history point by block and cell, which a regrid changes. In the loop a point is a place: the one given to `setHistoryPoint{x=, y=, z=}` (`amr.lua` keeps it in `amr.json`), or the centre of the base cell given by index.
+- After every change of the mesh and after a restart, `followHistoryPoints` (`regrid.d`) moves each point to the cell whose centre is nearest, the core's own rule at prep. Among cells equally near, it takes the first in forest order, so the choice does not depend on the number of ranks.
+- `GlobalConfig.hcells` is updated in place, and the core writes as usual. Hook H13 keeps the file name.
+- The value is the cell's, not interpolated, so a signal can step when the cell changes size.
+
+**Loads.** The leaves already carry their base block's boundary groups, so the core's loads files needed only the check at start-up removed, for transient and steady runs. Run-time loads keep a list of faces, which `listRunTimeLoadFaces` makes again after each change of the mesh.
+
+**Garbage collection (H14).** The core collects all garbage after every history or loads write. On the forward step that took 0.15 s a time: writing at each of 233 steps took the run from 2.8 s to 37 s. In-loop runs now leave it to D's collector: 3.9 s against 3.7 s without the output, with the same peak memory (276 MB).
+
+**`lmr-amr snapshot`** failed on runs with history cells; it now places them as the run does. The directory it writes also has regridding off: its blocks include coarse-fine joins and cannot be the base of another in-loop run, which used to stop at the first regrid.
+
+**Checks** (runs in `study/history-loads`; `tests/history-loads` repeats the first group):
+
+| Case | Result |
+|---|---|
+| Forward step, 2 levels, to t = 1 | History lines equal the snapshots' cells exactly. History and loads files are byte-identical in shared memory and on 2 and 4 ranks, and on 2 ranks with subcycling. After a restart they go on within 1e-14. Forces are within 0.12% (rms) of uniform 160 (base mesh: 0.9% and 3.9%). |
+| Sedov blast, 3D, 1 level, to t = 0.1 | Byte-identical on 4 ranks. Wall forces within 0.02% of uniform 64, and equal in the three directions. History pressures within 0.09% (rms) of uniform 64. |
+| Flat plate, viscous, 1 level, one flow length | Drag within 0.04% of uniform 48 (base mesh: 1.8%). Run-time loads equal the sums over the loads files to round-off. |
+| Wedge, steady, 2 cycles | Wall pressure behind the shock within 0.004% of theory. The force is 0.4% low, from the first cells at the corner. |
+
+**A supervisor script changes the last digits.** With `config.udf_supervisor_file`, the core encodes every cell's conserved quantities again at each step, with or without AMR. Runs on different numbers of ranks then agree to round-off instead of exactly, because a block that changes rank carries its conserved quantities.

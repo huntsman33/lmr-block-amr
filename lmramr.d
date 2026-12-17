@@ -458,7 +458,11 @@ JSONValue leafGridMetadata(const Forest F, size_t b, StructuredGrid g)
     return m;
 }
 
-/// Find the new block and cell under an old cell's centre (for history cells).
+/**
+ * Find the new block and cell under an old cell's centre (for history cells). Where that
+ * centre is a corner of the new cells, take the one on its lower side in every direction:
+ * the first in forest order, as regrid.d does.
+ */
 bool locateNewCell(const Forest NF, OldBlock ob, size_t oldCell, out size_t blk, out size_t cell)
 {
     int[3] ci;
@@ -467,20 +471,59 @@ bool locateNewCell(const Forest NF, OldBlock ob, size_t oldCell, out size_t blk,
     ci[2] = cast(int)(oldCell / (cast(size_t) ob.nc[0] * ob.nc[1]));
     auto hp = cellCentreHalf(NF, ob.lo, ob.level, ci);
     long[3] p = 0;
-    foreach (d; 0 .. NF.dim) p[d] = hp[d] / 2;
+    foreach (d; 0 .. NF.dim) p[d] = (hp[d] - 1) / 2;
     foreach (li; NF.containing(ob.root, p)) {
         auto lo = NF.leafLo(NF.leaves[li]), hi = NF.leafHi(NF.leaves[li]);
         bool inside = true;
-        foreach (d; 0 .. NF.dim) if (hp[d] < 2 * lo[d] || hp[d] >= 2 * hi[d]) inside = false;
+        foreach (d; 0 .. NF.dim) if (hp[d] - 1 < 2 * lo[d] || hp[d] - 1 >= 2 * hi[d]) inside = false;
         if (!inside) continue;
         immutable long cs = NF.cellSize(NF.leaves[li].level);
         size_t[3] c = 0;
-        foreach (d; 0 .. NF.dim) c[d] = cast(size_t)((hp[d] - 2 * lo[d]) / (2 * cs));
+        foreach (d; 0 .. NF.dim) c[d] = cast(size_t)((hp[d] - 1 - 2 * lo[d]) / (2 * cs));
         blk = li;
         cell = c[0] + NF.bs[0] * (c[1] + NF.bs[1] * c[2]);
         return true;
     }
     return false;
+}
+
+/// The place asked for of history point h (amr.json, from amr.lua); empty if it was given by block and cell.
+double[] historyPlace(string simDir, size_t h)
+{
+    auto fname = buildPath(simDir, "amr", "amr.json");
+    if (!exists(fname)) return null;
+    auto j = readJSON(fname);
+    if ("history_points" !in j || h >= j["history_points"].array.length) return null;
+    return j["history_points"].array[h].array.map!(v => jsonDouble(v)).array;
+}
+
+/// The cell whose centre is nearest to p, the first of them in block order (as regrid.d chooses).
+void nearestCell(StructuredGrid[] grids, const double[] p, int dim, out size_t blk, out size_t cell)
+{
+    double best = double.infinity;
+    foreach (b, g; grids) {
+        immutable size_t ni = g.niv - 1, nj = g.njv - 1, nk = (dim == 3) ? g.nkv - 1 : 1;
+        foreach (k; 0 .. nk) foreach (j; 0 .. nj) foreach (i; 0 .. ni) {
+            double[3] c = 0.0;
+            immutable int n = (dim == 3) ? 8 : 4;
+            foreach (m; 0 .. n) {
+                auto v = g[i + (m & 1), j + ((m >> 1) & 1), k + (m >> 2)];
+                c[0] += v.x.re / n; c[1] += v.y.re / n; c[2] += v.z.re / n;
+            }
+            double d = 0.0;
+            foreach (q; 0 .. dim) d += (c[q] - p[q]) * (c[q] - p[q]);
+            d = sqrt(d);
+            if (d < best * (1.0 - 1.0e-9)) { best = d; blk = b; cell = i + ni * (j + nj * k); }
+        }
+    }
+}
+
+/// A base block as an old block (level 0).
+OldBlock baseBlock(Root r)
+{
+    auto ob = new OldBlock();
+    ob.id = r.id; ob.root = r.id; ob.level = 0; ob.lo = 0; ob.nc = r.nc;
+    return ob;
 }
 
 void writeSimulation(Simulation S, string outDir, const Forest NF, Root[] roots, const AmrParams P, int cycle,
@@ -515,9 +558,13 @@ void writeSimulation(Simulation S, string outDir, const Forest NF, Root[] roots,
             auto a = cfg[key].array;
             auto oldBlk = to!size_t(a[0].integer), oldCell = to!size_t(a[1].integer);
             size_t blk, cell;
-            if (sol is null || !locateNewCell(NF, sol.blocks[oldBlk], oldCell, blk, cell)) {
+            // A snapshot of an in-loop run: the config names base blocks and cells.
+            auto ob = (sol is null) ? baseBlock(roots[oldBlk]) : sol.blocks[oldBlk];
+            if (!locateNewCell(NF, ob, oldCell, blk, cell)) {
                 throw new Exception(format("Cannot place history cell %d in the new blocks.", h));
             }
+            auto place = historyPlace(S.dir, h);
+            if (place.length == 3) nearestCell(grids, place, NF.dim, blk, cell);
             cfg[key] = [blk, cell];
         }
         writefln("  history cells remapped: %d", cfg["nhcell"].integer);
@@ -703,6 +750,15 @@ int snapshotCommand(string[] args)
                                      nFullFace, nCoarseFine, nPhysical, connections);
     writeSimulation(S, outDir, F, roots, P, 0, grids, data, blockJsons, connections, null, vars, ranks);
     JSONValue info = parseJSON("{}");
+    // It runs on this mesh as it is: these blocks, with their coarse-fine joins, cannot be
+    // the base blocks of another in-loop run.
+    auto amrFile = buildPath(outDir, "amr", "amr.json");
+    if (exists(amrFile)) {
+        auto aj = readJSON(amrFile);
+        aj["regrid_interval"] = 0;
+        aj["steady_cycles"] = 0;
+        writeJSON(amrFile, aj);
+    }
     info["source"] = absolutePath(simDir);
     info["snapshot"] = snapshot;
     info["time"] = fj["time"];

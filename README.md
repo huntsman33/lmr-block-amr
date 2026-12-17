@@ -8,7 +8,7 @@ leaves tile the domain, so every leaf is an ordinary `SFluidBlock`.
 
 The package is meant to stay as self-contained as possible, touching the lmr
 core only through a few essential hooks. The design is in
-[EILMER_PATCH_AMR.md](EILMER_PATCH_AMR.md); §9–§13 give the status of Stages A–E.
+[EILMER_PATCH_AMR.md](EILMER_PATCH_AMR.md); §9–§15 give the status of each stage.
 [EILMER_AMR_PLAN.md](EILMER_AMR_PLAN.md) holds the requirements, taken from an
 OpenFOAM AMR study, and an earlier cell-based design.
 
@@ -74,6 +74,15 @@ What it does:
   - same level: full-face copies;
   - coarse-fine: conservative (`amr_prolong`, `amr_restrict`, `amr_reflux`; `coarsefine.d`), or with `--joins=mapped`, Stage A's one-cell copy (`exchange_using_mapped_cells` with the mapping found by search).
 
+**History points and surface loads** work in in-loop runs as in any other `lmr` run (`setHistoryPoint`, `config.write_loads`,
+`config.compute_run_time_loads`):
+- A history point is a fixed place. After each regrid it moves to the cell whose centre is nearest, and its file carries on; the
+  `pos` and `vol` columns show which cell each line came from. Put `require 'amr'` before `setHistoryPoint`, so that the place
+  itself is remembered and not just its base cell. A signal can step slightly when its cell changes size.
+- Loads files are written per block face, and the blocks differ from one loads time to the next. `loads()` and `force()` in
+  [examples/lmrsnap.py](examples/lmrsnap.py) join them; `history()` reads the history files.
+- `tests/history-loads/run.sh` checks all of this in about a minute and a half.
+
 Validation: [examples/](examples/), with theory comparisons and cost tables.
 
 | Case | Result |
@@ -98,7 +107,7 @@ Limitations:
   in those two).
 - Structured base blocks only.
 - Curved-boundary snapping is 2D only.
-- In-loop runs do not support history cells, loads, solid blocks or moving grids.
+- In-loop runs do not support solid blocks or moving grids.
 
 These remain open.
 
@@ -126,6 +135,7 @@ These remain open.
   | `0008-amr-newton-krylov-hooks` | `newtonkrylovsolver.d`: set-up and restart (H3), regrid when a cycle is due and start the new mesh afresh (H7), regrid instead of stopping while cycles remain (H7), each snapshot's block layout and whole-directory snapshot rotation (H5), and the MPI reflux in the residual (H11) |
 
   | `0009-amr-subcycling-hook` | `timemarching.d`: with subcycling, the AMR driver chooses the coarse time step and steps each level itself (H8) |
+  | `0010-amr-history-hooks` | `history.d`: a history point keeps one file while its cell changes with the mesh (H13); `timemarching.d`: no forced garbage collection after each history or loads write in in-loop runs (H14) |
 
   An `lmr` without `WITH_AMR=1` rejects the conservative joins as an unknown effect type; use `lmr-amr adapt --joins=mapped` with it.
 
