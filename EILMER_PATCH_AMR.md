@@ -628,3 +628,102 @@ On gdtk's `master` without the AMR (16459d48), the same change gives byte-identi
 Wall times quoted elsewhere in this document and in the examples are from before this change.
 
 **Where the rest goes:** flux and reconstruction are 40–50% of a step; ghost cells, exchange and boundaries 5% on 32² blocks and 25% on 4³ leaves; coarse-fine joins 1–2%. On one core `lmr` costs the same per cell in cache and out of it, so memory bandwidth is not the first limit.
+
+## 18. Cheaper ghost cells for small blocks (2026-12-18)
+
+On the forward step (one rank), an AMR cell-step cost about 1.5× a uniform one. **The cost comes from small blocks, not from the AMR machinery:** a uniform mesh cut into 8×8 blocks costs the same per cell-step as AMR with 8×8 leaves, and regrids and coarse-fine joins add about 2%.
+
+| µs per cell-step, laptop, one rank | |
+|---|---|
+| Uniform 160, 32×32 blocks | 1.01 |
+| Uniform 160, 16×16 blocks | 1.12 |
+| Uniform 160, 8×8 blocks | 1.47 |
+| AMR 40 + 2 levels, 8×8 leaves | 1.51 |
+| AMR 80 + 1 level, 8×8 leaves | 1.48 |
+| AMR 80 + 1 level, 16×16 leaves | 1.11 |
+
+Leaves of 16×16 cells cost less per cell-step but refine 32% more cells here, so the wall time is the same.
+
+**Where the extra time goes** (profile, uniform 8×8 against 32×32 blocks): the same-level full-face copies (about 17 s of 40), of which the copies themselves are about 11 s, since an 8×8 block has as many ghost cells as interior cells; `encode_conserved` on every ghost cell (5 s); and more faces per cell (2.25 against 2.06) with poorer memory locality (the rest).
+
+**Change** (`patches/0012`, not an AMR hook):
+- `GhostCellFullFaceCopy` remembered nothing about where its neighbour is, so under MPI each of its exchange phases searched the rank's list of blocks (`localFluidBlockIds`) at every stage: work that grows with the square of the number of blocks. It now caches the answer until the list changes, which the core marks with a new counter, `GlobalConfig.localFluidBlockIdsVersion`; `regrid.d` increments it whenever a regrid replaces the list.
+- `apply_structured_grid` encoded the conserved quantities of every ghost cell; only block marching reads them, so it now does so only then.
+
+**Speed** (Azure D8as_v4, one rank, `lmr-mpi-run`, mean of two alternating rounds that agree within 1–5%; µs per cell-step):
+
+| Case | Before | After | Gain |
+|---|---|---|---|
+| Uniform 160, 32×32 blocks | 1.57 | 1.51 | 3% |
+| Uniform 160, 16×16 blocks | 1.80 | 1.73 | 4% |
+| Uniform 160, 8×8 blocks | 2.50 | 2.29 | 8% |
+| AMR 40 + 2 levels, 8×8 leaves | 2.39 | 2.17 | 9% |
+| AMR 80 + 1 level, 8×8 leaves | 2.44 | 2.18 | 11% |
+| AMR 80 + 1 level, 16×16 leaves | 1.77 | 1.66 | 6% |
+
+An AMR cell-step now costs 1.43× a uniform one (1.53× before).
+
+**Checks:** 19 cases give byte-identical snapshots and loads with the old and the new build (`study/profile/compare.sh`, with two cases added on 4 MPI ranks): viscous, reacting and two-temperature flow, subcycling, the shock detector, first and third order, 3D, and steady Newton–Krylov. Only the time stamp in `restart-metadata` differs.
+
+**What is left:** the ghost copies themselves (most of it), the extra faces and memory locality. The next step is in the package: run a family of same-level leaves as one larger block (planned in §19).
+
+## 19. Plan: run groups of leaves as one block (2026-12-19)
+
+**Goal.** Keep refinement as fine-grained as it is now (8×8 leaves) but run most of the mesh in larger blocks, which cost less per cell-step (§18: on the VM, 2.17 µs per cell-step with 8×8 leaves, 1.66 with 16×16, about 1.5 with 32×32).
+
+**Configuration.** `config.amr.run_block_size`, in cells per side: `block_size` times a power of two. The default equals `block_size`: no merging, and runs stay exactly as they are now. `block_size = {4, 4}` with `run_block_size = {8, 8}` runs groups of four 4×4 leaves as one 8×8 block; `{8, 8}` with `{16, 16}` does the same for 8×8 leaves. `amr.lua` checks the value.
+
+**How much there is to gain.** In the saved forests of ten study runs (`study/cellstep/families.py`), 80–96% of leaves belong to a complete same-level family (all 2^d children of one parent are leaves), and 12–71% to a complete group one level up. Under the first version's rule below, which also requires every face of a merged block to suit the existing joins, 64–88% of leaves would run in 16×16 blocks (`study/cellstep/conforming.py`; faces between base blocks not checked). At the costs above, that makes an AMR cell-step about 15–20% cheaper, with the same cells and the same solution.
+
+### Design
+
+- **The forest does not change.** Leaves, the sensor, flags, buffers, 2:1 balance and family coarsening work on leaves exactly as now.
+- **A new layer, run blocks.** After the leaf set is chosen, the leaves are grouped into run blocks: an aligned box of same-level leaves inside one root, all of them leaves, of `run_block_size`. Each run block is one `SFluidBlock`. Block ids are run blocks in forest order.
+- **Geometry is exact.** `makeLeafGrid` places every node from the base grid alone, so a run block's grid is the union of its leaves' grids to the bit. Merging or splitting leaves is a re-indexing of cells: the flow is copied, not transferred.
+- **The solution should not change.** Inside a run block, a former join face now reads interior cells where it read ghost cells holding exact copies, so the flux, the update and the result should be byte-identical with and without merging. This is the main test.
+
+### First version: whole-face joins only
+
+A group merges only if each face of the merged block sees one of:
+- a physical boundary;
+- exactly one same-level block with the same face (a full-face copy, as now);
+- only coarser blocks: always exactly one, because a family's face is its parent's face (an `amr_prolong` join, as now);
+- only finer blocks, of any size (`amr_restrict` and `amr_reflux` with a list of partners, as now).
+
+Faces of different lengths at the same level, and faces that are partly same-level and partly coarse-fine, are what this rule avoids. The rule is applied to a fixed point: dropping one group can make a neighbouring group's face mixed. `buildCoarseJoin` already matches faces by position over any list of fine blocks, but its checks and the halo plan must be confirmed for blocks of unequal size.
+
+### Steps
+
+1. **Grouping** (`adapt.d`, `forest.d`): `run_block_size` in `AmrParams` and `amr.lua`; `chooseRunBlocks(F, P)` returns the run blocks (leaves, level, index box) under the rule above; neighbour lists at run-block level; unit tests in `amr_test.d` (rule cases in 2D and 3D, across base blocks with other orientations).
+2. **Block descriptions** (`adapt.d`): `runBlockGrid` and `runBlockJson`, with `runBlockFaceBC` in place of `leafFaceBC`. The partition cost of a run block is its cells plus its joins, as for leaves now.
+3. **Regrid** (`regrid.d`):
+   - the sensor maxima go back to leaves (each cell knows its leaf through its index in the run block);
+   - a run block that survives unchanged keeps its `SFluidBlock`, as a leaf does now;
+   - a run block that merges or splits takes its cells from the old blocks by exact copy;
+   - new leaves get the transferred solution, as now;
+   - under MPI, a run block moves between ranks like a leaf now.
+4. **Snapshots, restart and post-processing:**
+   - `amr-forest.json` gains a `blocks` list (base block, level, index box). A snapshot without it reads as one block per leaf, so old runs still read.
+   - Updated to use it: restart (`restore`), `post.d` (H6), `lmr-amr vtk` and `snapshot`, and `examples/lmrsnap.py` (level per block from `blocks`).
+5. **Subcycling, history and loads:**
+   - **Subcycling:** a run block has one level, so the time groups are unchanged.
+   - **History and loads:** history points are found by position, and run-block faces on physical boundaries keep their boundary groups, so both should work as they are. They are checked with `tests/history-loads`.
+6. **Checks:**
+   - **Byte-identity:** merged against unmerged on the forward step, double Mach, Sedov (3D), the flat plate (viscous) and the detonation (reacting): in shared memory, on 1, 2 and 4 ranks, with subcycling, after a restart, and with history and loads.
+   - **The package's tests and a new `tests/run-blocks`.**
+   - **The regression set:** `study/profile/compare.sh` on the default setting, which must be unchanged.
+7. **Timing** (Azure VM, one rank, then 4): `study/cellstep/run.sh` with merging on and off, and the AMR-against-uniform pairs. Regrid cost is watched too: blocks that merge and split as neighbours change add work at each regrid.
+
+### Later: general joins
+
+Merging groups one level further up (32×32 run blocks from 8×8 leaves), and merging next to faces that mix kinds, needs joins that work on part of a face:
+- **A same-level cell copy** for faces of different lengths (`amr_copy`: each ghost cell from a named cell of a partner block). Under MPI the remote partners go through the halo (`halo.d`), like the coarse-fine partners now.
+- **Prolong, restrict and reflux on part of a face.**
+
+The rule above stays as an option, so this can be measured against it.
+
+### Risks
+
+- **Fewer, larger blocks:** under MPI there must still be at least as many blocks as ranks. The partition then works with coarser pieces, so balance may suffer on many ranks. If blocks would run short, merging can be limited.
+- **Regrid churn:** a group's merge state can change when a neighbour changes, so more blocks are rebuilt per regrid. Rebuilding by exact copy keeps this cheap, and it will be measured.
+- **Join code that assumes one block per leaf:** `buildCoarseJoin` checks counts per coarse face, which still holds, but the fine side, the halo plan and the cost model must be checked for unequal block sizes.
