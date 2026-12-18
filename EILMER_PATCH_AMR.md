@@ -667,7 +667,7 @@ An AMR cell-step now costs 1.43× a uniform one (1.53× before).
 
 **What is left:** the ghost copies themselves (most of it), the extra faces and memory locality. The next step is in the package: run a family of same-level leaves as one larger block (planned in §19).
 
-## 19. Plan: run groups of leaves as one block (2026-12-19)
+## 19. Run groups of leaves as one block (planned and built 2026-12-19)
 
 **Goal.** Keep refinement as fine-grained as it is now (8×8 leaves) but run most of the mesh in larger blocks, which cost less per cell-step (§18: on the VM, 2.17 µs per cell-step with 8×8 leaves, 1.66 with 16×16, about 1.5 with 32×32).
 
@@ -727,3 +727,32 @@ The rule above stays as an option, so this can be measured against it.
 - **Fewer, larger blocks:** under MPI there must still be at least as many blocks as ranks. The partition then works with coarser pieces, so balance may suffer on many ranks. If blocks would run short, merging can be limited.
 - **Regrid churn:** a group's merge state can change when a neighbour changes, so more blocks are rebuilt per regrid. Rebuilding by exact copy keeps this cheap, and it will be measured.
 - **Join code that assumes one block per leaf:** `buildCoarseJoin` checks counts per coarse face, which still holds, but the fine side, the halo plan and the cost model must be checked for unequal block sizes.
+
+### Built (2026-12-19)
+
+**What changed from the plan:**
+- **The whole-face rule alone merged nothing.** Base blocks of the forward step near the step hold 2×1 leaves, which never form a complete group; a merged neighbour then sees two leaves across one face, splits, and the split spreads through the whole mesh. A same-level join for faces that do not match whole was therefore built at once: `amr_copy` (`coarsefine.d`). Each ghost cell, two layers deep, copies the flow state of the partner cell in its place, and its geometry once; under MPI the partners come through the halo like coarse-fine ones. Both sides compute the same face fluxes from the same data, so the join conserves without refluxing. Groups now split only where a face mixes kinds, sees two coarser blocks, or a finer block reaches beyond it; the split no longer spreads. On the forward step 89% of the leaves run in merged blocks.
+- **Viscous runs** do not use `amr_copy` yet (they merge only where same-level faces match whole): a full-face copy also copies viscous gradients into its ghost cells and marks them interior, which needs a core hook after the gradient exchange.
+- **Slopes inside run blocks.** The prolongation (tangential slopes) and the regrid's linear transfer stop at the edges of the block they read. Inside a run block they now reach across former leaf edges, which is better (the zero slopes at coarse block edges were an open issue, §10) but changes results at shocks. `LMR_AMR_LEAF_EDGE_SLOPES=1` (for tests) keeps the leaf-edge slopes.
+- **Hook H6** (patch 0006) reads blocks of different sizes; `lmr-amr vtk` and `snapshot` read run-block snapshots (`snapshot` cuts them back into leaves), as do `examples/lmrsnap.py` and the validation scripts. Snapshots list the run blocks in `amr-forest.json` (`blocks`); older snapshots read as one block per leaf. The regrid log has a fifth column, the cells.
+- **Exactness:** a leaf that existed before takes its cells exactly, U[0] included, from whatever block held it, by the same rule as without merging; others are transferred, as before.
+
+**Checks:**
+- With `LMR_AMR_LEAF_EDGE_SLOPES=1`, merged runs equal unmerged ones bit for bit at every snapshot (`tests/run-blocks`): the forward step (two levels of 8×8 leaves in 16×16 blocks) in shared memory, on 4 ranks and subcycled, and the 3D Sedov blast (4³ leaves in 8³ blocks) on 4 ranks. A merged run restarted halfway agrees to 1.1e-10, as an unmerged one does.
+- With the default setting, 10 cases give snapshots and loads byte-identical to the previous build (`study/profile/compare.sh`), two of them on 4 ranks.
+- Unit tests: every leaf in one aligned box of its level, no face breaking the rule, in 2D (one root, and two roots with a rotated join) and 3D.
+- Normal runs (second-order slopes inside run blocks) give the same validated results to every printed digit, with the same cells and cell-steps: the forward step to t = 4 (1.74% from uniform 320, 1.47% from OpenFOAM), the double Mach reflection at t = 0.2 (three-shock values, 0.72% from uniform 384), and the Sedov blast (+0.99% in radius, energy to 2.4e-12 of E/8).
+
+**Speed** (Azure D8as_v4, `study/cellstep`; one rank: mean of two alternating rounds, which differed by up to 20% this time; four ranks: one run):
+
+| Case | Cell-steps | 1 rank, µs per cell-step: leaves → run blocks | 4 ranks, wall time |
+|---|---|---|---|
+| Forward step, 40 + 2, 8×8 → 16×16 | 3.5e7 | 2.28 → 1.85 (−19%) | 24.3 → 20.1 s (−17%) |
+| Forward step, 80 + 1, 8×8 → 16×16 | 4.3e7 | 2.29 → 1.77 (−23%) | |
+| Forward step, 80 + 1, 8×8 → 32×32 | 4.3e7 | 2.29 → 1.70 (−26%) | |
+| Double Mach, 48 + 2, 8×8 → 16×16 | 5.3e7 | 2.47 → 2.07 (−16%) | 44.3 → 36.3 s (−18%) |
+| Sedov 3D, 32 + 1, 4³ → 8³ | 3.7e7 | 4.83 → 3.28 (−32%) | 93.1 → 46.4 s (−50%) |
+
+With run blocks an AMR cell-step on the forward step costs about 1.2× a uniform one in 32×32 blocks (1.51 µs, §18), against 1.43× before. In 3D the gain is largest, because a 4³ leaf has more ghost cells per cell than any 2D block.
+
+**Open:** viscous runs (the gradient hook); run blocks in offline `lmr-amr adapt` (it keeps one block per leaf); regrid cost of the grouping on large forests (it classifies every face of every merged block at each pass; small here).

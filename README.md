@@ -59,6 +59,12 @@ blast. In single precision a laptop RTX 3050 Ti runs it 6× faster than the same
 launch (one launch per block is 5–144× slower), and small blocks (4³) pay
 only with a fast neighbour search on the host, which the forest now has. `lmr` itself does not run on a GPU.
 
+After Stage F: **run blocks** (`config.amr.run_block_size`). Small leaves refine
+precisely but cost more per cell-step (more ghost cells and faces per cell).
+Complete groups of same-level leaves now run as one larger block, with the same
+leaves and the same solution: on the Azure D8as_v4, 16–32% less time per
+cell-step on one rank, and up to 2× faster on four (Sedov).
+
 Stage A, offline steady adaptation: `lmr-amr adapt` runs between steady Newton–Krylov solves:
 1. converge on the base mesh;
 2. `lmr-amr adapt` refines and coarsens whole blocks and writes a new simulation directory;
@@ -108,6 +114,7 @@ Limitations:
 - Structured base blocks only.
 - Curved-boundary snapping is 2D only.
 - In-loop runs do not support solid blocks or moving grids.
+- Run blocks merge little in viscous runs (same-level faces must match whole there).
 
 These remain open.
 
@@ -130,7 +137,7 @@ These remain open.
   | `0003-amr-bc-factory-hooks` | the boundary-condition factories build the AMR effects named in the config (hook H9) |
   | `0004-amr-time-loop-hooks` | `timemarching.d`: set up in-loop AMR and restore an adapted snapshot on restart (H3), regrid at the top of the step (H4), write each snapshot's block layout (H5) |
   | `0005-amr-mpi-hooks` | under MPI: refresh the proxies of remote coarse-fine partners after each ghost-cell exchange (H10, `simcore_exchange.d`), and reflux once the remote fine fluxes are in (H11, explicit fixed-grid step) |
-  | `0006-amr-post-processing-hook` | `FlowSolution` (`flowsolution.d`) reads an adapted snapshot with its own blocks, so `snapshot2vtk`, `extract-line`, `probe-flow` and the rest work on in-loop runs (H6) |
+  | `0006-amr-post-processing-hook` | `FlowSolution` (`flowsolution.d`) reads an adapted snapshot with its own blocks, so `snapshot2vtk`, `extract-line`, `probe-flow` and the rest work on in-loop runs, run blocks of any size included (H6) |
   | `0007-amr-base-mpimap-hook` | `initLocalBlocks` (`init.d`): with in-loop AMR, a base-block `mpimap` that does not fit the number of MPI ranks gives way to the package's own spread, so runs start and restart on any number of ranks (H12) |
   | `0008-amr-newton-krylov-hooks` | `newtonkrylovsolver.d`: set-up and restart (H3), regrid when a cycle is due and start the new mesh afresh (H7), regrid instead of stopping while cycles remain (H7), each snapshot's block layout and whole-directory snapshot rotation (H5), and the MPI reflux in the residual (H11) |
   | `0009-amr-subcycling-hook` | `timemarching.d`: with subcycling, the AMR driver chooses the coarse time step and steps each level itself (H8) |
@@ -215,6 +222,35 @@ three, at the same accuracy. With three levels that was 16% of the wall time on
 4 MPI ranks and 4% on 20 threads; with two levels, nothing. `regrid_interval` then counts substeps of the
 finest level.
 
+**Run blocks** (`run_block_size`, transient runs) step complete groups of same-level
+leaves as one block: with `block_size={8, 8}`, `run_block_size={16, 16}` runs each
+aligned 2×2 group of leaves of one level and base block as a 16×16 block (`{32, 32}`
+also allows 4×4 groups). Refinement still works on the leaves, so the cells and
+cell-steps do not change; only the cost per cell-step does. The default is
+`block_size`, which merges nothing.
+
+```lua
+config.amr = {enabled=true, max_level=2, block_size={8, 8}, run_block_size={16, 16}}
+```
+
+Same-level faces that do not match whole (a run block next to two leaves) are joined
+by a cell copy of their own (`amr_copy`). On the Azure D8as_v4 (`study/cellstep`),
+with identical cells and cell-steps and the same validated results:
+
+| Case | 1 rank: µs per cell-step | 4 ranks: wall time |
+|---|---|---|
+| Forward step, 40 + 2 levels, 8×8 leaves in 16×16 | 2.28 → 1.85 (−19%) | 24.3 → 20.1 s |
+| Double Mach, 48 + 2 levels, 8×8 in 16×16 | 2.47 → 2.07 (−16%) | 44.3 → 36.3 s |
+| Sedov 3D, 32 + 1 level, 4³ in 8³ | 4.83 → 3.28 (−32%) | 93.1 → 46.4 s |
+
+Inside a run block the coarse-fine prolongation and the regrid's transfer reach across
+former leaf edges, so their slopes there are second order; the results differ from
+unmerged runs at shocks only, by less than the measured errors.
+`LMR_AMR_LEAF_EDGE_SLOPES=1` restores the leaf-edge slopes, and merged runs then equal
+unmerged ones bit for bit (`tests/run-blocks`). Viscous runs merge only where every
+same-level face matches whole, since viscous gradients are not yet exchanged across
+`amr_copy` joins.
+
 For a **steady** run, either adapt in the loop, with `steady_cycles` in
 `config.amr`, in one run:
 
@@ -244,12 +280,13 @@ For steady runs on fine structured meshes, set `config.epsilon_van_albada = 1.0e
 |---|---|
 | `lmramr.d`, `forest.d`, `gridinterp.d`, `transfer.d`, `simfiles.d` | `lmr-amr` (D) |
 | `adapt.d` | the adaptation core shared by `lmr-amr` and `lmr`: leaf choice, child grids, leaf boundary conditions |
+| `blocks.d` | run blocks: groups of leaves stepped as one block, their grids, joins and costs |
 | `coarsefine.d`, `halo.d`, `regrid.d`, `subcycle.d`, `post.d`, `amr_files.mk` | the AMR runtime compiled into `lmr` (`WITH_AMR=1`): conservative coarse-fine joins, their MPI halo, in-loop regrid and restart, subcycling, and post-processing of adapted snapshots |
 | `lua/amr.lua` | prep-time module (`config.amr`, curved-boundary data) |
 | `examples/` | wedge, cone and sphere (steady), forward step, Sedov blast, double Mach reflection, shock tunnel, oblique detonation, scramjet inlet, flat plate, shock / boundary-layer interaction, two-temperature nozzle and reacting sphere (transient) validation studies |
 | `amr_test.d` | unit tests (`make test`) |
 | `gpu/` | the GPU spike (Stage E2): a CUDA/OpenMP test program, not part of `lmr` |
-| `tests/` | run tests: curved-boundary snapping, history and loads, base blocks of one leaf |
+| `tests/` | run tests: curved-boundary snapping, history and loads, base blocks of one leaf, run blocks |
 | `patches/` | changes needed in the gdtk core |
 
 In gdtk itself, this directory would sit at `src/lmr/amr`, and `lua/amr.lua` at `src/lmr/lua-modules/amr.lua`.
