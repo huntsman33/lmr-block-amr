@@ -628,3 +628,41 @@ On gdtk's `master` without the AMR (16459d48), the same change gives byte-identi
 Wall times quoted elsewhere in this document and in the examples are from before this change.
 
 **Where the rest goes:** flux and reconstruction are 40–50% of a step; ghost cells, exchange and boundaries 5% on 32² blocks and 25% on 4³ leaves; coarse-fine joins 1–2%. On one core `lmr` costs the same per cell in cache and out of it, so memory bandwidth is not the first limit.
+
+## 18. Cheaper ghost cells for small blocks (2026-12-18)
+
+On the forward step (one rank), an AMR cell-step cost about 1.5× a uniform one. **The cost comes from small blocks, not from the AMR machinery:** a uniform mesh cut into 8×8 blocks costs the same per cell-step as AMR with 8×8 leaves, and regrids and coarse-fine joins add about 2%.
+
+| µs per cell-step, laptop, one rank | |
+|---|---|
+| Uniform 160, 32×32 blocks | 1.01 |
+| Uniform 160, 16×16 blocks | 1.12 |
+| Uniform 160, 8×8 blocks | 1.47 |
+| AMR 40 + 2 levels, 8×8 leaves | 1.51 |
+| AMR 80 + 1 level, 8×8 leaves | 1.48 |
+| AMR 80 + 1 level, 16×16 leaves | 1.11 |
+
+Leaves of 16×16 cells cost less per cell-step but refine 32% more cells here, so the wall time is the same.
+
+**Where the extra time goes** (profile, uniform 8×8 against 32×32 blocks): the same-level full-face copies (about 17 s of 40), of which the copies themselves are about 11 s, since an 8×8 block has as many ghost cells as interior cells; `encode_conserved` on every ghost cell (5 s); and more faces per cell (2.25 against 2.06) with poorer memory locality (the rest).
+
+**Change** (`patches/0012`, not an AMR hook):
+- `GhostCellFullFaceCopy` remembered nothing about where its neighbour is, so under MPI each of its exchange phases searched the rank's list of blocks (`localFluidBlockIds`) at every stage: work that grows with the square of the number of blocks. It now caches the answer until the list changes, which the core marks with a new counter, `GlobalConfig.localFluidBlockIdsVersion`; `regrid.d` increments it whenever a regrid replaces the list.
+- `apply_structured_grid` encoded the conserved quantities of every ghost cell; only block marching reads them, so it now does so only then.
+
+**Speed** (Azure D8as_v4, one rank, `lmr-mpi-run`, mean of two alternating rounds that agree within 1–5%; µs per cell-step):
+
+| Case | Before | After | Gain |
+|---|---|---|---|
+| Uniform 160, 32×32 blocks | 1.57 | 1.51 | 3% |
+| Uniform 160, 16×16 blocks | 1.80 | 1.73 | 4% |
+| Uniform 160, 8×8 blocks | 2.50 | 2.29 | 8% |
+| AMR 40 + 2 levels, 8×8 leaves | 2.39 | 2.17 | 9% |
+| AMR 80 + 1 level, 8×8 leaves | 2.44 | 2.18 | 11% |
+| AMR 80 + 1 level, 16×16 leaves | 1.77 | 1.66 | 6% |
+
+An AMR cell-step now costs 1.43× a uniform one (1.53× before).
+
+**Checks:** 19 cases give byte-identical snapshots and loads with the old and the new build (`study/profile/compare.sh`, with two cases added on 4 MPI ranks): viscous, reacting and two-temperature flow, subcycling, the shock detector, first and third order, 3D, and steady Newton–Krylov. Only the time stamp in `restart-metadata` differs.
+
+**What is left:** the ghost copies themselves (most of it), the extra faces and memory locality. The next step is in the package: run a family of same-level leaves as one larger block (planned in §19).

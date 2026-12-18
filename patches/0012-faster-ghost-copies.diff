@@ -1,0 +1,214 @@
+diff --git a/src/lmr/bc/ghost_cell_effect/full_face_copy.d b/src/lmr/bc/ghost_cell_effect/full_face_copy.d
+--- a/src/lmr/bc/ghost_cell_effect/full_face_copy.d
++++ b/src/lmr/bc/ghost_cell_effect/full_face_copy.d
+@@ -1379,7 +1379,7 @@ public:
+         } // end if dimensions == ...
+         //
+         version(mpi_parallel) {
+-            if (find(GlobalConfig.localFluidBlockIds, other_blk.id).empty) {
++            if (!other_blk_is_local) {
+                 // The other block is in another MPI process, go fetch the data via messages.
+                 //
+                 // For this particular GhostCellEffect, we are expecting somewhat symmetric
+@@ -1411,7 +1411,7 @@ public:
+     void set_up_cell_mapping_phase1()
+     {
+         version(mpi_parallel) {
+-            if (find(GlobalConfig.localFluidBlockIds, other_blk.id).empty) {
++            if (!other_blk_is_local) {
+                 // The other block is in another MPI process, go fetch the data via messages.
+                 // Blocking send to corresponding non-blocking receive that was posted
+                 // at in other_blk MPI process.
+@@ -1446,7 +1446,7 @@ public:
+     void set_up_cell_mapping_phase2()
+     {
+         version(mpi_parallel) {
+-            if (find(GlobalConfig.localFluidBlockIds, other_blk.id).empty) {
++            if (!other_blk_is_local) {
+                 // The other block is in another MPI process, go fetch the data via messages.
+                 // Once complete, copy the data back into the local context.
+                 version(mpi_timeouts) {
+@@ -1495,7 +1495,7 @@ public:
+     void exchange_geometry_phase0()
+     {
+         version(mpi_parallel) {
+-            if (find(GlobalConfig.localFluidBlockIds, other_blk.id).empty) {
++            if (!other_blk_is_local) {
+                 // The other block is in another MPI process, go fetch the geometry data via messages.
+                 //
+                 // Prepare to exchange geometry data for the boundary cells.
+@@ -1526,7 +1526,7 @@ public:
+     void exchange_geometry_phase1()
+     {
+         version(mpi_parallel) {
+-            if (find(GlobalConfig.localFluidBlockIds, other_blk.id).empty) {
++            if (!other_blk_is_local) {
+                 // The other block is in another MPI process, go fetch the data via messages.
+                 //
+                 // Blocking send of this block's geometry data
+@@ -1577,7 +1577,7 @@ public:
+     void exchange_geometry_phase2()
+     {
+         version(mpi_parallel) {
+-            if (find(GlobalConfig.localFluidBlockIds, other_blk.id).empty) {
++            if (!other_blk_is_local) {
+                 // The other block is in another MPI process, go fetch the data via messages.
+                 //
+                 // Wait for non-blocking receive to complete.
+@@ -1658,7 +1658,7 @@ public:
+     void exchange_flowstate_phase0(double t, int gtl, int ftl)
+     {
+         version(mpi_parallel) {
+-            if (find(GlobalConfig.localFluidBlockIds, other_blk.id).empty) {
++            if (!other_blk_is_local) {
+                 // The other block is in another MPI process, go fetch the data via messages.
+                 // For this particular GhostCellEffect, we are expecting somewhat symmetric
+                 // interaction with the other MPI process.
+@@ -1698,7 +1698,7 @@ public:
+     void exchange_flowstate_phase1(double t, int gtl, int ftl)
+     {
+         version(mpi_parallel) {
+-            if (find(GlobalConfig.localFluidBlockIds, other_blk.id).empty) {
++            if (!other_blk_is_local) {
+                 // The other block is in another MPI process, go fetch the data via messages.
+                 // For this particular GhostCellEffect, we are expecting somewhat symmetric
+                 // interaction with the other MPI process.
+@@ -1826,7 +1826,7 @@ public:
+     void exchange_flowstate_phase2(double t, int gtl, int ftl)
+     {
+         version(mpi_parallel) {
+-            if (find(GlobalConfig.localFluidBlockIds, other_blk.id).empty) {
++            if (!other_blk_is_local) {
+                 // The source block is in another MPI process, go fetch the data via messages.
+                 //
+                 size_t nspecies = this_blk.myConfig.n_species;
+@@ -1909,7 +1909,7 @@ public:
+     // look in exchange_flowstate_phase0 for description of activities
+     {
+         version(mpi_parallel) {
+-            if (find(GlobalConfig.localFluidBlockIds, other_blk.id).empty) {
++            if (!other_blk_is_local) {
+                 size_t fs_size = 1; // we only want to transfer a single value
+                 size_t ne = ghost_cells.length * fs_size;
+                 version(complex_numbers) { ne *= 2; }
+@@ -1928,7 +1928,7 @@ public:
+     // look in exchange_flowstate_phase1 for description of activities
+     {
+         version(mpi_parallel) {
+-            if (find(GlobalConfig.localFluidBlockIds, other_blk.id).empty) {
++            if (!other_blk_is_local) {
+                 //
+                 assert(outgoing_mapped_cells.length == ghost_cells.length,
+                        "oops, mismatch in outgoing_mapped_cells and ghost_cells.");
+@@ -1963,7 +1963,7 @@ public:
+     // look in exchange_flowstate_phase2 for description of activities
+     {
+         version(mpi_parallel) {
+-            if (find(GlobalConfig.localFluidBlockIds, other_blk.id).empty) {
++            if (!other_blk_is_local) {
+                 assert(outgoing_mapped_cells.length == ghost_cells.length,
+                        "oops, mismatch in outgoing_mapped_cells and ghost_cells.");
+                 version(mpi_timeouts) {
+@@ -1998,7 +1998,7 @@ public:
+     */
+     {
+         version(mpi_parallel) {
+-            if (find(GlobalConfig.localFluidBlockIds, other_blk.id).empty) {
++            if (!other_blk_is_local) {
+                 size_t fs_size = 2;
+                 size_t ne = ghost_cells.length * fs_size;
+                 version(complex_numbers) { ne *= 2; }
+@@ -2017,7 +2017,7 @@ public:
+     void exchange_turbulent_transprops_phase1()
+     {
+         version(mpi_parallel) {
+-            if (find(GlobalConfig.localFluidBlockIds, other_blk.id).empty) {
++            if (!other_blk_is_local) {
+                 assert(outgoing_mapped_cells.length == ghost_cells.length,
+                        "oops, mismatch in outgoing_mapped_cells and ghost_cells.");
+ 
+@@ -2050,7 +2050,7 @@ public:
+     void exchange_turbulent_transprops_phase2()
+     {
+         version(mpi_parallel) {
+-            if (find(GlobalConfig.localFluidBlockIds, other_blk.id).empty) {
++            if (!other_blk_is_local) {
+                 assert(outgoing_mapped_cells.length == ghost_cells.length,
+                        "oops, mismatch in outgoing_mapped_cells and ghost_cells.");
+                 version(mpi_timeouts) {
+@@ -2108,7 +2108,7 @@ public:
+     void exchange_viscous_gradient_phase0(double t, int gtl, int ftl)
+     {
+         version(mpi_parallel) {
+-            if (find(GlobalConfig.localFluidBlockIds, other_blk.id).empty) {
++            if (!other_blk_is_local) {
+                 // The other block is in another MPI process, go fetch the data via messages.
+                 // For this particular GhostCellEffect, we are expecting somewhat symmetric
+                 // interaction with the other MPI process.
+@@ -2149,7 +2149,7 @@ public:
+     void exchange_viscous_gradient_phase1(double t, int gtl, int ftl)
+     {
+         version(mpi_parallel) {
+-            if (find(GlobalConfig.localFluidBlockIds, other_blk.id).empty) {
++            if (!other_blk_is_local) {
+                 // The other block is in another MPI process, go fetch the data via messages.
+                 // For this particular GhostCellEffect, we are expecting somewhat symmetric
+                 // interaction with the other MPI process.
+@@ -2272,7 +2272,7 @@ public:
+     void exchange_viscous_gradient_phase2(double t, int gtl, int ftl)
+     {
+         version(mpi_parallel) {
+-            if (find(GlobalConfig.localFluidBlockIds, other_blk.id).empty) {
++            if (!other_blk_is_local) {
+                 // The source block is in another MPI process, go fetch the data via messages.
+                 //
+                 size_t nspecies = this_blk.myConfig.n_species;
+@@ -2370,6 +2370,24 @@ public:
+     }
+ 
+     @nogc
++    // Whether other_blk is in this MPI process. A linear search of localFluidBlockIds in every phase
++    // of every exchange costs O(blocks^2) per stage, which dominates with many small blocks (AMR leaves),
++    // so the answer is cached until the list changes (its length or localFluidBlockIdsVersion).
++    private int cached_local_version = -1;
++    private size_t cached_local_length = size_t.max;
++    private bool cached_other_is_local;
++    @property bool other_blk_is_local()
++    {
++        auto ids = GlobalConfig.localFluidBlockIds;
++        int v = GlobalConfig.localFluidBlockIdsVersion;
++        if (v != cached_local_version || ids.length != cached_local_length) {
++            cached_other_is_local = !find(ids, other_blk.id).empty;
++            cached_local_version = v;
++            cached_local_length = ids.length;
++        }
++        return cached_other_is_local;
++    }
++
+     override void apply_structured_grid(double t, int gtl, int ftl)
+     {
+         // We presume that all of the exchange of data happened earlier,
+@@ -2380,8 +2398,8 @@ public:
+                 ghost_cells[i].fs.reorient_vector_quantities(Rmatrix);
+             }
+             // The following call to encode_conserved is needed
+-            // for the block-marching process.
+-            ghost_cells[i].encode_conserved(gtl, ftl, blk.omegaz);
++            // for the block-marching process; nothing else reads the ghost cells' conserved quantities.
++            if (GlobalConfig.block_marching) { ghost_cells[i].encode_conserved(gtl, ftl, blk.omegaz); }
+         }
+     } // end apply_structured_grid()
+ 
+diff --git a/src/lmr/globalconfig.d b/src/lmr/globalconfig.d
+--- a/src/lmr/globalconfig.d
++++ b/src/lmr/globalconfig.d
+@@ -940,6 +940,9 @@ final class GlobalConfig {
+     shared static bool is_master_task = true; // In an MPI run, only one task will be master.
+     shared static int[] mpi_rank_for_block; // To know where each block has been assigned.
+     shared static int[] localFluidBlockIds; // We will search this array to see if the fluid block is local.
++    // Changed whenever localFluidBlockIds is replaced (an AMR regrid), so that cached answers to
++    // "is this block local?" can tell they are stale.
++    shared static int localFluidBlockIdsVersion = 0;
+     shared static int[] localSolidBlockIds; // We will search this array to see if the solid block is local.
+     //
+     shared static string grid_format = "gziptext"; // alternative is "rawbinary"

@@ -1187,6 +1187,10 @@ public:
         foreach (b; 0 .. n) if (newRank[b] == me) ids ~= to!int(b);
         cfg.mpi_rank_for_block = cast(shared) newRank.dup;
         cfg.localFluidBlockIds = cast(shared) ids;
+        // Cached "is this block local?" answers in the full-face copies (patch 0012) go stale here.
+        static if (__traits(hasMember, GlobalConfig, "localFluidBlockIdsVersion")) {
+            cfg.localFluidBlockIdsVersion = cfg.localFluidBlockIdsVersion + 1;
+        }
         localFluidBlocks.length = 0;
         foreach (b; ids) localFluidBlocks ~= cast(FluidBlock) globalBlocks[b];
         mark("retire+ids");
