@@ -103,6 +103,8 @@ def layout(case, snap):
     if os.path.exists(fj):
         j = json.load(open(fj))
         if j.get("adapted"):
+            if "blocks" in j:  # run blocks: each with its own size
+                return [b[5] * b[6] * b[7] for b in j["blocks"]]
             n = 1
             for b in j["block_size"]:
                 n *= b
@@ -142,8 +144,9 @@ def cost(case, last):
                 m = re.search(r"cells per block: (\d+)", line)
                 cpb = int(m.group(1)) if m else cpb
                 continue
-            s, _, nb, _ = line.split()
-            rows.append((int(s), int(nb) * cpb))
+            w = line.split()
+            # Newer logs give the cells (run blocks differ in size); older ones blocks of cpb cells.
+            rows.append((int(w[0]), int(w[4]) if len(w) > 4 else int(w[2]) * cpb))
         cs, peak = 0, max(c for _, c in rows)
         for i, (s, c) in enumerate(rows):
             nxt = rows[i + 1][0] if i + 1 < len(rows) else steps

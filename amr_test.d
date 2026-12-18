@@ -8,6 +8,7 @@ module lmr.amr.amr_test;
 
 import std.algorithm;
 import std.array;
+import std.conv : to;
 import std.format;
 import std.math;
 import std.random;
@@ -22,6 +23,7 @@ import lmr.amr.gridinterp;
 import lmr.amr.forest;
 import lmr.amr.simfiles : deepCopy;
 import lmr.amr.transfer;
+import lmr.amr.blocks;
 import lmr.amr.adapt : AmrParams, chooseLeavesFromSensor, allNeighbourLists, carryNeighbours, leafCost, leafCosts, partitionBlocks, partitionBlocksByGroup;
 
 int failures = 0;
@@ -368,6 +370,89 @@ void testNeighbourSearch()
     }
 }
 
+/// Boundary descriptions for test roots: slip walls, and full-face joins where given (root, face, other root, other face).
+void giveBCs(Root[] roots, int dim, string[][] joins)
+{
+    foreach (r; roots) {
+        r.blockJson = parseJSON("{}");
+        foreach (f; 0 .. 2 * dim) r.blockJson["boundary_" ~ face_name[f]] = parseJSON(`{"type": "slip_wall"}`);
+    }
+    foreach (j; joins) {
+        roots[j[0].to!int].blockJson["boundary_" ~ j[1]] = parseJSON(format(`{"type": "exchange_over_full_face",
+            "pre_recon_action": [{"type": "full_face_copy", "other_block": %s, "other_face": "%s", "orientation": 0,
+            "reorient_vector_quantities": false}]}`, j[2], j[3]));
+    }
+}
+
+void testRunBlocks()
+{
+    import std.conv : to;
+    writeln("Run blocks (merged groups of leaves) under the whole-face rule");
+    auto rng = Random(7);
+    Root[][string] cases;
+    int[string] dimOf;
+    cases["2D, one root"] = [rootOf(0, 2, 8, (s, t, u) => Vector3(s, t, 0.0))];
+    giveBCs(cases["2D, one root"], 2, []);
+    cases["2D, rotated join"] = twoRotatedRoots(8);
+    giveBCs(cases["2D, rotated join"], 2, [["0", "east", "1", "north"], ["1", "north", "0", "east"]]);
+    cases["3D, one root"] = [rootOf(0, 3, 4, (s, t, u) => Vector3(s, t, u))];
+    giveBCs(cases["3D, one root"], 3, []);
+    foreach (partial; [false, true]) foreach (name; cases.keys.sort) {
+        auto roots = cases[name];
+        immutable int dim = name.startsWith("2D") ? 2 : 3;
+        size_t nLeaves, nMergedLeaves, nBad, nDeep;
+        bool identityOk = true;
+        foreach (trial; 0 .. 4) {
+            auto F = new Forest(dim, 3, [2, 2, (dim == 3) ? 2 : 1], roots);
+            F.setLeaves(F.levelZeroLeaves());
+            refineAtRandom(F, 3, true, rng);
+            auto id = chooseRunBlocks(F, 0);
+            identityOk = identityOk && id.blocks.length == F.leaves.length;
+            foreach (depth; [1, 2]) {
+                auto lay = chooseRunBlocks(F, depth, partial);
+                auto seen = new int[](F.leaves.length);
+                foreach (b, B; lay.blocks) {
+                    if (B.leaves.length != (cast(size_t) 1 << (dim * B.depth))) ++nBad;
+                    if (B.depth > depth) ++nBad;
+                    if (B.depth == 2) ++nDeep;
+                    auto hi = B.hi(F);
+                    foreach (d; 0 .. dim) if (B.nc[d] != F.bs[d] << B.depth) ++nBad;
+                    foreach (li; B.leaves) {
+                        ++seen[li];
+                        const L = F.leaves[li];
+                        if (lay.blockOf[li] != b || L.root != B.root || L.level != B.level) ++nBad;
+                        foreach (d; 0 .. dim) if (F.leafLo(L)[d] < B.lo[d] || F.leafHi(L)[d] > hi[d]) ++nBad;
+                    }
+                    foreach (f; 0 .. 2 * dim) if (classifyFace(F, lay, b, f).kind == JoinKind.invalid) ++nBad;
+                    if (B.leaves.length > 1 && depth == 1) nMergedLeaves += B.leaves.length;
+                }
+                foreach (c; seen) if (c != 1) ++nBad;
+                if (depth == 1) nLeaves += F.leaves.length;
+            }
+        }
+        // Unrefined: depth 2 merges each root's 4x4 (4x4x4 would need 8 cells a side) leaves into one block.
+        if (dim == 2) {
+            auto F0 = new Forest(dim, 3, [2, 2, 1], roots);
+            F0.setLeaves(F0.levelZeroLeaves());
+            auto lay0 = chooseRunBlocks(F0, 2, partial);
+            bool ok0 = lay0.blocks.length == roots.length && lay0.blocks.all!(B => B.leaves.length == 16);
+            foreach (b; 0 .. lay0.blocks.length) foreach (f; 0 .. 4) {
+                auto bf = classifyFace(F0, lay0, b, f);
+                if (bf.kind == JoinKind.invalid) ok0 = false;
+                if (roots.length == 2 && bf.acrossRoots && bf.kind != JoinKind.physical
+                    && !(bf.kind == JoinKind.same && bf.partners == [1 - b])) ok0 = false;
+            }
+            check(ok0, format("%s%s, unrefined: one block per root at depth 2 (%d blocks)", name,
+                              partial ? ", partial same-level faces" : "", lay0.blocks.length));
+        }
+        check(nBad == 0 && identityOk && nMergedLeaves > 0,
+              format("%s%s: every leaf in one whole box of its level, no face breaks the rule (%d problems); " ~
+                     "%.0f%% of leaves merged at depth 1, %d blocks of depth 2", name,
+                     partial ? ", partial same-level faces" : "", nBad,
+                     100.0 * nMergedLeaves / nLeaves, nDeep));
+    }
+}
+
 int main()
 {
     testLagrange();
@@ -377,6 +462,7 @@ int main()
     testDeepCopy();
     testPartition();
     testFeatureBuffer();
+    testRunBlocks();
     if (failures > 0) {
         writefln("%d test(s) failed", failures);
         return 1;

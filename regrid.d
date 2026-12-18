@@ -73,6 +73,7 @@ import std.math;
 import std.parallelism;
 import std.path;
 import std.process : environment;
+import std.range : iota;
 import std.stdio;
 import std.string;
 import std.typecons : tuple;
@@ -83,6 +84,7 @@ import ntypes.complex;
 import util.lua;
 
 import lmr.amr.adapt;
+import lmr.amr.blocks;
 import lmr.amr.forest;
 import lmr.amr.gridinterp;
 import lmr.amr.halo;
@@ -345,7 +347,11 @@ public:
     int dim;
     int[3] bs = 1;
     Root[] roots;
-    Forest F;                // roots and the current leaves (F.leaves[i] is block i once haveLeaves)
+    Forest F;                // roots and the current leaves
+    Layout lay;              // their run blocks (lay.blocks[i] is block i once haveLeaves; §19)
+    int mergeDepth;          // run blocks of up to 2^mergeDepth leaves per direction (0: one per leaf)
+    bool leafEdgeTransfer;   // LMR_AMR_LEAF_EDGE_SLOPES: transfer from old run blocks as from their leaves
+    const(size_t[])[] blockNbrs; // neighbour lists of the current blocks (null until known)
     bool haveLeaves;         // false until the first regrid: the blocks are then the base blocks
     // Steady (Newton-Krylov) runs: adaptation cycles, triggered by convergence or a residual drop.
     bool steady;
@@ -387,6 +393,13 @@ public:
         steady = (cfg.solverMode == SolverMode.steady);
         dim = cfg.dimensions;
         foreach (d; 0 .. dim) bs[d] = P.blockSize[d];
+        mergeDepth = P.mergeDepth(dim);
+        // LMR_AMR_LEAF_EDGE_SLOPES=1 (for tests): prolong and transfer as if leaf edges inside a run block were
+        // block edges, which makes merged runs give exactly the solution of unmerged ones.
+        if (environment.get("LMR_AMR_LEAF_EDGE_SLOPES", "0") == "1") {
+            foreach (d; 0 .. dim) amrLeafEdgeCells[d] = bs[d];
+            leafEdgeTransfer = true; // from the first regrid on (old base blocks are read whole, as without merging)
+        }
         checkScope(snapshotStart);
         version(mpi_parallel) {
             me = cfg.mpi_rank_for_local_task;
@@ -444,10 +457,11 @@ public:
                 ? format("%d steady cycles (on convergence%s)", P.steadyCycles,
                          P.steadyDrop > 0 ? format(" or a residual drop of %g", P.steadyDrop) : "")
                 : format("regrid every %d steps", P.regridInterval);
-            writefln("AMR: in-loop block refinement, %d base blocks, block_size %s, max_level %d, " ~
+            writefln("AMR: in-loop block refinement, %d base blocks, block_size %s%s, max_level %d, " ~
                      "%s, sensor %s (refine > %g, coarsen < %g), buffer %d",
-                     roots.length, bs[0 .. dim], P.maxLevel, when, P.sensor,
-                     P.fRefine, P.fCoarsen, P.bufferBlocks);
+                     roots.length, bs[0 .. dim],
+                     mergeDepth > 0 ? format(" (run blocks up to %s)", P.runBlockSize[0 .. dim]) : "",
+                     P.maxLevel, when, P.sensor, P.fRefine, P.fCoarsen, P.bufferBlocks);
         }
     }
 
@@ -479,13 +493,13 @@ public:
         // The block count over the run (for cell-step costs): one line per regrid.
         if (GlobalConfig.is_master_task) {
             std.file.append(buildPath(lmrCfg.simDir, "amr", "regrid.log"),
-                            format("%d %.10e %d %.4f\n", SimState.step, SimState.time, boxes.length,
-                                   secondsInRegrid));
+                            format("%d %.10e %d %.4f %d\n", SimState.step, SimState.time, boxes.length,
+                                   secondsInRegrid, totalCells()));
         }
         if (nRegrids % 100 == 0 && GlobalConfig.is_master_task) {
             writefln("AMR: step %d, %d blocks (%d cells); %d regrids, %d changed the mesh " ~
                      "(+%d / -%d blocks), %.1f s in regrid", SimState.step, boxes.length,
-                     boxes.length * F.cellsPerLeaf(), nRegrids, nChanges, nCreated, nDropped,
+                     totalCells(), nRegrids, nChanges, nCreated, nDropped,
                      secondsInRegrid);
         }
     }
@@ -510,9 +524,9 @@ public:
         secondsInRegrid += sw.peek.total!"usecs" / 1.0e6;
         if (GlobalConfig.is_master_task) {
             std.file.append(buildPath(lmrCfg.simDir, "amr", "regrid.log"),
-                            format("%d %.10e %d %.4f\n", step, rel, boxes.length, secondsInRegrid));
+                            format("%d %.10e %d %.4f %d\n", step, rel, boxes.length, secondsInRegrid, totalCells()));
             writefln("AMR: steady cycle %d of %d at step %d (relative residual %.3e): %d -> %d blocks (%d cells), %.2f s",
-                     cyclesDone, P.steadyCycles, step, rel, before, boxes.length, boxes.length * F.cellsPerLeaf(),
+                     cyclesDone, P.steadyCycles, step, rel, before, boxes.length, totalCells(),
                      sw.peek.total!"usecs" / 1.0e6);
         }
         relAtLastRegrid = double.nan;
@@ -585,11 +599,13 @@ public:
             if (verbose && cfg.is_master_task) {
                 string phases;
                 foreach (k; phaseOrder) if (phaseMs[k] > 0.05) phases ~= format(" %s %.1f", k, phaseMs[k]);
-                writefln("AMR regrid step %d: %d -> %d blocks; flagged %d, buffer %d, balance %d, " ~
-                         "refined %d, coarsened %d families; neighbours searched %d; ghost geometry %d of %d joins; " ~
+                writefln("AMR regrid step %d: %d -> %d leaves; flagged %d, buffer %d, balance %d, " ~
+                         "refined %d, coarsened %d families; %s neighbours searched %d; ghost geometry %d of %d joins; " ~
                          "total %.1f ms:%s",
-                         SimState.step, nOld, newLeaves.length, choice.nflagged, choice.nbuffer, choice.nbalance,
-                         choice.nrefined, choice.ncoarsened, nbrsSearched, geomJoins, geomJoinsAll,
+                         SimState.step, F.leaves.length, newLeaves.length, choice.nflagged, choice.nbuffer, choice.nbalance,
+                         choice.nrefined, choice.ncoarsened,
+                         mergeDepth > 0 && haveLeaves ? format("%d run blocks (%d merged);", lay.blocks.length, lay.nMerged()) : "",
+                         nbrsSearched, geomJoins, geomJoinsAll,
                          sw.peek.total!"usecs" / 1.0e3, phases);
             }
         }
@@ -599,46 +615,53 @@ public:
         }
         auto NF = new Forest(F); // same roots: shares the point hash
         NF.setLeaves(newLeaves);
-        immutable size_t n = newLeaves.length;
-        // 3. Which current blocks survive as new leaves.
-        size_t[LeafKey] currentOfLeaf;
+        auto NL = chooseRunBlocks(NF, mergeDepth, !GlobalConfig.viscous);
+        immutable size_t n = NL.blocks.length;
+        mark("run-blocks");
+        // 3. Which current blocks survive as new blocks (the same box), and which current leaves as new leaves.
+        // Before the first regrid the blocks are the base blocks: only leaf-sized ones can survive, as without
+        // merging, so that a run gives the same solution with run blocks and without (§19).
+        size_t[BlockKey] currentOfBox;
         foreach (i, b; boxes) {
-            if (b.nc[0 .. dim] != bs[0 .. dim]) continue;
-            long[3] idx = 0;
-            foreach (d; 0 .. dim) idx[d] = b.lo[d] / NF.leafSize(d, b.level);
-            currentOfLeaf[LeafKey(b.root, b.level, idx[0], idx[1], idx[2])] = i;
+            if (!haveLeaves && b.nc[0 .. dim] != bs[0 .. dim]) continue;
+            currentOfBox[BlockKey(b.root, b.level, b.lo, b.nc)] = i;
         }
         auto keptFrom = new long[](n);
         size_t nKept = 0;
-        foreach (b, L; newLeaves) {
+        foreach (b; 0 .. n) {
             keptFrom[b] = -1;
-            if (auto p = Forest.keyOf(L) in currentOfLeaf) { keptFrom[b] = *p; ++nKept; }
+            if (auto p = blockKey(NL.blocks[b]) in currentOfBox) { keptFrom[b] = *p; ++nKept; }
+        }
+        auto leafKeptFrom = new long[](NF.leaves.length);
+        foreach (li, L; NF.leaves) {
+            leafKeptFrom[li] = -1;
+            if (haveLeaves) if (auto p = F.find(L)) leafKeptFrom[li] = *p;
         }
         mark("forest");
         // The new leaves' neighbour lists, carried over where nothing changed around them,
-        // their costs, and their ranks (by cost under MPI, in forest order).
-        auto searched = new bool[](n);
+        // their costs, and the blocks' ranks (by cost under MPI, in forest order).
+        auto searched = new bool[](NF.leaves.length);
         size_t[][] newNbrs;
         if (haveLeaves && nbrs !is null) {
-            newNbrs = carryNeighbours(F, NF, nbrs, keptFrom, nbrsSearched, searched);
+            newNbrs = carryNeighbours(F, NF, nbrs, leafKeptFrom, nbrsSearched, searched);
         } else {
-            // Until the first regrid the blocks are not F's leaves, so keptFrom does not index them.
+            // Until the first regrid the blocks are not F's leaves, so nothing carries over.
             newNbrs = allNeighbourLists(NF);
-            nbrsSearched = n;
+            nbrsSearched = NF.leaves.length;
             searched[] = true;
         }
         mark("neighbours");
         double[] newCosts;
         int[] newRank;
         if (nranks > 1) {
-            newCosts = leafCosts(NF, P, haveLeaves ? costs : null, keptFrom, searched);
-            newRank = partitionLeaves(NF, newCosts);
+            newCosts = leafCosts(NF, P, haveLeaves ? costs : null, leafKeptFrom, searched);
+            newRank = partitionRun(NL, blockCosts(NL, newCosts));
         } else {
             newRank = new int[](n);
         }
         mark("partition");
-        // 4. The old blocks each new leaf of this rank needs: a leaf that only changes rank
-        // takes its old block whole; a new leaf, the old blocks it overlaps.
+        // 4. The old blocks each new block of this rank needs: a block that only changes rank
+        // takes its old block whole; any other, the old blocks it overlaps.
         bool[size_t][int] sendSet, recvSet;
         bool[size_t] localSet;
         auto need = new size_t[][](n);
@@ -647,7 +670,7 @@ public:
                 if (rankOf[keptFrom[b]] == newRank[b]) continue;
                 need[b] = [cast(size_t) keptFrom[b]];
             } else {
-                need[b] = overlapping(NF, b);
+                need[b] = overlapping(NF, NL.blocks[b]);
             }
             foreach (ob; need[b]) {
                 immutable int src = rankOf[ob], dst = newRank[b];
@@ -699,7 +722,7 @@ public:
             }
         }
         mark("exchange");
-        // 5. Grids and solutions for this rank's new leaves.
+        // 5. Grids and solutions for this rank's new blocks.
         StructuredGrid[] newGrids; newGrids.length = n;
         double[][][] newData; newData.length = n;
         double[][][] newU0; newU0.length = n;
@@ -710,25 +733,23 @@ public:
             mine ~= b;
         }
         foreach (b; parallel(mine, 1)) {
-            auto L = newLeaves[b];
-            auto g = makeLeafGrid(NF, L, P.gridOrder, format("leaf-%d", b));
-            foreach (f; 0 .. 2 * dim) g.bcTags[f] = NF.faceOnRootBoundary(b, f) ? roots[L.root].grid.bcTags[f] : "";
+            const B = NL.blocks[b];
+            auto g = makeBlockGrid(NF, B, P.gridOrder, format("leaf-%d", b));
+            foreach (f; 0 .. 2 * dim) g.bcTags[f] = blockFaceOnRootBoundary(NF, B, f) ? roots[B.root].grid.bcTags[f] : "";
             newGrids[b] = g;
             if (keptFrom[b] >= 0) {
-                // The same leaf, moved from another rank: its state exactly.
+                // The same block, moved from another rank: its state exactly.
                 newData[b] = boxes[keptFrom[b]].data;
                 newU0[b] = u0Of[keptFrom[b]];
             } else {
-                TransferStats ts;
-                newData[b] = transferToLeaf(NF, sol, L, g, vars, vi, P.transfer == "linear",
-                                            cfg.axisymmetric, cfg.true_centroids, ts);
+                fillBlock(NF, NL, b, sol, leafKeptFrom, u0Of, newData[b], newU0[b]);
             }
         }
         mark("transfer");
         // 6. Rebuild the core's block set (boundary conditions are made per face, as needed).
-        rebuildBlocks(NF, keptFrom, newRank, globalBlocks.dup, newGrids, newData, newU0);
+        rebuildBlocks(NF, NL, keptFrom, newRank, globalBlocks.dup, newGrids, newData, newU0);
         // 7. The runtime's own view of the new blocks.
-        adopt(NF, newRank, newNbrs, newCosts);
+        adopt(NF, NL, newRank, newNbrs, newCosts);
         followHistoryPoints();
         listRunTimeLoadFaces();
         mark("history+loads");
@@ -742,17 +763,24 @@ public:
     int ownerOfLeaf(size_t i)
     {
         // Until the first regrid the blocks are the base blocks, one per root.
-        return haveLeaves ? rankOf[i] : rankOf[F.leaves[i].root];
+        return haveLeaves ? rankOf[lay.blockOf[i]] : rankOf[F.leaves[i].root];
     }
 
-    /// The current blocks that new leaf b of NF overlaps.
-    size_t[] overlapping(Forest NF, size_t b)
+    /// Cells in all the current blocks.
+    size_t totalCells()
     {
-        auto L = NF.leaves[b];
-        auto lo = NF.leafLo(L), hi = NF.leafHi(L);
+        size_t n = 0;
+        foreach (b; boxes) n += b.ncells();
+        return n;
+    }
+
+    /// The current blocks that new block B of NF overlaps.
+    size_t[] overlapping(Forest NF, const RunBlock B)
+    {
+        auto lo = B.lo, hi = B.hi(NF);
         size_t[] ids;
         foreach (i, ob; boxes) {
-            if (ob.root != L.root) continue;
+            if (ob.root != B.root) continue;
             immutable long cs = F.cellSize(ob.level);
             bool hit = true;
             foreach (d; 0 .. dim) {
@@ -761,6 +789,72 @@ public:
             if (hit) ids ~= i;
         }
         return ids;
+    }
+
+    /**
+     * The current block that leaf li of NF takes its cells from exactly (-1: none): the block that held it
+     * when it was a leaf before; before the first regrid, a base block of exactly its box. The rule is the
+     * same with run blocks and without, so that both give the same solution.
+     */
+    long exactSource(Forest NF, size_t li, const long[] leafKeptFrom)
+    {
+        if (haveLeaves) return (leafKeptFrom[li] >= 0) ? cast(long) lay.blockOf[leafKeptFrom[li]] : -1;
+        const L = NF.leaves[li];
+        auto lo = NF.leafLo(L);
+        foreach (i, b; boxes) {
+            if (b.root == L.root && b.level == L.level && b.lo == lo && b.nc[0 .. dim] == bs[0 .. dim]) return i;
+        }
+        return -1;
+    }
+
+    /**
+     * Data and U[0] of new block b of layout NL that is not a whole current block: a leaf that has a
+     * current block to come from (exactSource) takes its cells exactly, U[0] included; any other leaf is
+     * transferred (its U[0] is then made from its primitives: NaN here). u0 is null if no leaf came whole.
+     */
+    void fillBlock(Forest NF, const Layout NL, size_t b, OldSolution sol, const long[] leafKeptFrom,
+                   double[][][size_t] u0Of, out double[][] data, out double[][] u0)
+    {
+        const B = NL.blocks[b];
+        immutable size_t nc = B.ncells(), uw = u0Width();
+        data = new double[][](vars.length, nc);
+        u0 = null;
+        immutable long cs = NF.cellSize(B.level);
+        foreach (li; B.leaves) {
+            const L = NF.leaves[li];
+            auto llo = NF.leafLo(L);
+            int[3] off = 0;
+            foreach (d; 0 .. dim) off[d] = to!int((llo[d] - B.lo[d]) / cs);
+            size_t at(int i, int j, int k) {
+                return (off[0] + i) + B.nc[0] * ((off[1] + j) + cast(size_t) B.nc[1] * (off[2] + k));
+            }
+            immutable long ob = exactSource(NF, li, leafKeptFrom);
+            if (ob >= 0) {
+                auto o = boxes[ob];
+                auto ou = u0Of[ob];
+                if (u0 is null) {
+                    u0 = new double[][](uw, nc);
+                    foreach (row; u0) row[] = double.nan;
+                }
+                int[3] oo = 0;
+                foreach (d; 0 .. dim) oo[d] = to!int((llo[d] - o.lo[d]) / cs);
+                foreach (k; 0 .. bs[2]) foreach (j; 0 .. bs[1]) foreach (i; 0 .. bs[0]) {
+                    int[3] c = [oo[0] + i, oo[1] + j, oo[2] + k];
+                    immutable size_t src = o.cellIndex(c), dst = at(i, j, k);
+                    foreach (v; 0 .. vars.length) data[v][dst] = o.data[v][src];
+                    foreach (q; 0 .. uw) u0[q][dst] = ou[q][src];
+                }
+            } else {
+                TransferStats ts;
+                auto lg = makeLeafGrid(NF, L, P.gridOrder, "leaf");
+                auto ld = transferToLeaf(NF, sol, L, lg, vars, vi, P.transfer == "linear",
+                                         GlobalConfig.axisymmetric, GlobalConfig.true_centroids, ts);
+                foreach (k; 0 .. bs[2]) foreach (j; 0 .. bs[1]) foreach (i; 0 .. bs[0]) {
+                    immutable size_t src = i + bs[0] * (j + cast(size_t) bs[1] * k), dst = at(i, j, k);
+                    foreach (v; 0 .. vars.length) data[v][dst] = ld[v][src];
+                }
+            }
+        }
     }
 
     /// Doubles per cell for U[0] (twice the count for complex numbers).
@@ -789,22 +883,25 @@ public:
         return u0;
     }
 
-    /// Make NF the current forest, once the core's blocks match it, with its leaves'
+    /// Make NF and its run blocks NL current, once the core's blocks match them, with the leaves'
     /// neighbour lists and costs (either may be null: worked out when needed).
-    void adopt(Forest NF, int[] newRank, const(size_t[])[] newNbrs, double[] newCosts)
+    void adopt(Forest NF, Layout NL, int[] newRank, const(size_t[])[] newNbrs, double[] newCosts)
     {
         nbrs = newNbrs;
         costs = newCosts;
         OldBlock[] newBoxes;
-        foreach (n, L; NF.leaves) {
+        foreach (b, B; NL.blocks) {
             auto ob = new OldBlock();
-            ob.id = to!int(n); ob.root = L.root; ob.level = L.level; ob.lo = NF.leafLo(L); ob.nc = bs;
+            ob.id = to!int(b); ob.root = B.root; ob.level = B.level; ob.lo = B.lo; ob.nc = B.nc;
             newBoxes ~= ob;
         }
         boxes = newBoxes;
         rankOf = newRank;
         F = NF;
+        lay = NL;
+        blockNbrs = (newNbrs is null) ? null : blockNeighbourLists(NL, newNbrs);
         haveLeaves = true;
+        if (leafEdgeTransfer) foreach (d; 0 .. dim) transferLeafEdgeCells[d] = bs[d];
     }
 
     // --- History cells and run-time loads ---
@@ -947,7 +1044,6 @@ public:
             auto a = lv.array.map!(v => v.integer).array;
             leaves ~= Leaf(to!int(a[0]), to!int(a[1]), [a[2], a[3], a[4]]);
         }
-        if (leaves.length != fj["nblocks"].integer) throw new Exception(where ~ ": amr-forest.json is inconsistent.");
         foreach (L; leaves) {
             if (L.root < 0 || L.root >= roots.length) {
                 throw new Exception(format("%s: a leaf of base block %d, but the run has %d base blocks.",
@@ -960,43 +1056,69 @@ public:
         }
         auto NF = new Forest(F); // same roots: shares the point hash
         NF.setLeaves(leaves);
+        auto NL = snapshotLayout(NF, fj, where);
+        if (NL.blocks.length != fj["nblocks"].integer) throw new Exception(where ~ ": amr-forest.json is inconsistent.");
         auto fileVars = readFluidVariables(lmrCfg.simDir);
         if (fileVars != vars) {
             throw new Exception(format("%s: the snapshot's fluid variables %s differ from this run's %s.",
                                        where, fileVars, vars));
         }
-        // Grids and flow of every leaf of this rank, as written.
-        immutable size_t n = leaves.length;
-        immutable size_t ncells = F.cellsPerLeaf();
+        // Grids and flow of every block of this rank, as written.
+        immutable size_t n = NL.blocks.length;
         auto rNbrs = allNeighbourLists(NF);
         double[] rCosts;
         int[] newRank = new int[](n);
         if (nranks > 1) {
             rCosts = leafCosts(NF, P, null, null, null);
-            newRank = partitionLeaves(NF, rCosts);
+            newRank = partitionRun(NL, blockCosts(NL, rCosts));
         }
         auto newGrids = new StructuredGrid[](n);
         auto newData = new double[][][](n);
-        foreach (b, L; parallel(leaves, 1)) {
+        foreach (b; parallel(iota(n), 1)) {
             if (newRank[b] != me) continue;
+            const B = NL.blocks[b];
             auto g = readStructuredGrid(gridFilename(tindx, to!int(b)), cfg.grid_format);
-            if (g.niv != bs[0] + 1 || g.njv != bs[1] + 1 || (dim == 3 && g.nkv != bs[2] + 1)) {
-                throw new Exception(format("%s: the grid of block %d does not have block_size cells.", where, b));
+            if (g.niv != B.nc[0] + 1 || g.njv != B.nc[1] + 1 || (dim == 3 && g.nkv != B.nc[2] + 1)) {
+                throw new Exception(format("%s: the grid of block %d does not have %s cells.", where, b, B.nc[0 .. dim]));
             }
             while (g.bcTags.length < 2 * dim) g.bcTags ~= "";
-            foreach (f; 0 .. 2 * dim) g.bcTags[f] = NF.faceOnRootBoundary(b, f) ? roots[L.root].grid.bcTags[f] : "";
+            foreach (f; 0 .. 2 * dim) g.bcTags[f] = blockFaceOnRootBoundary(NF, B, f) ? roots[B.root].grid.bcTags[f] : "";
             newGrids[b] = g;
-            newData[b] = readFluidFile(fluidFilename(tindx, to!int(b)), cfg.field_format, vars.length, ncells);
+            newData[b] = readFluidFile(fluidFilename(tindx, to!int(b)), cfg.field_format, vars.length, B.ncells());
         }
         auto keptFrom = new long[](n);
         keptFrom[] = -1;
-        rebuildBlocks(NF, keptFrom, newRank, globalBlocks.dup, newGrids, newData, new double[][][](n));
-        adopt(NF, newRank, rNbrs, rCosts);
+        rebuildBlocks(NF, NL, keptFrom, newRank, globalBlocks.dup, newGrids, newData, new double[][][](n));
+        adopt(NF, NL, newRank, rNbrs, rCosts);
         followHistoryPoints(); // the core lists the faces for run-time loads after this
         if (cfg.is_master_task) {
-            writefln("AMR: restored the %d blocks (%d cells, up to level %d) of snapshot %d in %.2f s",
-                     n, n * ncells, leaves.map!(L => L.level).maxElement, tindx, sw.peek.total!"usecs" / 1.0e6);
+            writefln("AMR: restored the %d blocks (%d leaves, %d cells, up to level %d) of snapshot %d in %.2f s",
+                     n, leaves.length, NL.ncells(), leaves.map!(L => L.level).maxElement, tindx,
+                     sw.peek.total!"usecs" / 1.0e6);
         }
+    }
+
+    /**
+     * The run blocks of snapshot leaves NF, from its amr-forest.json: its "blocks" (root, level, lo, nc of each
+     * block, in order), or one block per leaf if it has none (snapshots written before run blocks).
+     */
+    Layout snapshotLayout(Forest NF, JSONValue fj, string where)
+    {
+        if ("blocks" !in fj) return leafLayout(NF);
+        try {
+            return layoutFromList(NF, fj["blocks"].array, !GlobalConfig.viscous);
+        } catch (Exception e) {
+            throw new Exception(where ~ ": " ~ e.msg);
+        }
+    }
+
+    /// The blocks' ranks by cost, in forest order; group by group if time groups step apart.
+    int[] partitionRun(const Layout NL, const double[] cost)
+    {
+        import lmr.amr.subcycle : amr_subcycle_groups;
+        auto groupOf = amr_subcycle_groups();
+        if (groupOf is null || !P.balanceGroups) return partitionBlocks(cost, nranks);
+        return partitionBlocksByGroup(cost, NL.blocks.map!(B => groupOf[B.level]).array, nranks);
     }
 
     /**
@@ -1007,7 +1129,7 @@ public:
     void startRegridLog(int snapshotStart)
     {
         auto logName = buildPath(lmrCfg.simDir, "amr", "regrid.log");
-        string text = format("# step %s blocks seconds-in-regrid (cells per block: %d)\n",
+        string text = format("# step %s blocks seconds-in-regrid cells (cells per leaf: %d)\n",
                              steady ? "relative-residual" : "time", F.cellsPerLeaf());
         if (snapshotStart > 0 && exists(forestFile(snapshotStart)) && exists(logName)) {
             immutable long restartStep = readJSON(forestFile(snapshotStart))["step"].integer;
@@ -1071,12 +1193,25 @@ public:
         return data;
     }
 
-    /// Retired leaf blocks, reused for new leaves (every leaf has the same cell count).
-    SFluidBlock[] pool;
+    /// Retired blocks, by size, reused for new blocks of that size.
+    SFluidBlock[][string] pool;
     enum size_t maxPool = 512;
-    /// Shells of other ranks' leaf blocks (just their sizes and ids, as the core keeps
-    /// for remote blocks), reused from one regrid to the next.
-    SFluidBlock[] shellPool;
+    /// Shells of other ranks' blocks (just their sizes and ids, as the core keeps
+    /// for remote blocks), by size, reused from one regrid to the next.
+    SFluidBlock[][string] shellPool;
+
+    static string sizeKey(const int[3] nc) { return format("%d,%d,%d", nc[0], nc[1], nc[2]); }
+
+    /// Is nc the size of a run block (a leaf, or 2^k leaves per direction for k up to mergeDepth)?
+    bool isRunSize(const int[3] nc)
+    {
+        foreach (k; 0 .. mergeDepth + 1) {
+            bool ok = true;
+            foreach (d; 0 .. dim) if (nc[d] != (bs[d] << k)) ok = false;
+            if (ok) return true;
+        }
+        return false;
+    }
     LocalConfig shellConfig;
 
     /**
@@ -1091,11 +1226,11 @@ public:
      * coarse-fine effects are renumbered. The rule is symmetric, so under MPI both
      * sides of a join make the same choice and set up their messages together.
      */
-    void rebuildBlocks(Forest NF, long[] keptFrom, int[] newRank, Block[] oldGlobal, StructuredGrid[] newGrids,
-                       double[][][] newData, double[][][] newU0)
+    void rebuildBlocks(Forest NF, Layout NL, long[] keptFrom, int[] newRank, Block[] oldGlobal,
+                       StructuredGrid[] newGrids, double[][][] newData, double[][][] newU0)
     {
         alias cfg = GlobalConfig;
-        immutable size_t n = NF.leaves.length;
+        immutable size_t n = NL.blocks.length;
         immutable bool mpi = nranks > 1;
         bool keepsHere(size_t b) { return keptFrom[b] >= 0 && rankOf[keptFrom[b]] == me && newRank[b] == me; }
         // Retire the blocks that go: leaves to the pool, base blocks of another size for good;
@@ -1108,20 +1243,21 @@ public:
         foreach (b; 0 .. n) {
             if (newRank[b] == me || keptFrom[b] < 0) continue;
             immutable size_t i = keptFrom[b];
-            if (rankOf[i] == me || boxes[i].nc[0 .. dim] != bs[0 .. dim]) continue;
+            if (rankOf[i] == me) continue;
             shellKept[b] = cast(SFluidBlock) oldGlobal[i];
             oldShellKept[i] = true;
         }
         foreach (i, blk; oldGlobal) {
             if (keptOld[i]) continue;
             auto sb = cast(SFluidBlock) blk;
-            immutable bool leafSized = boxes[i].nc[0 .. dim] == bs[0 .. dim];
+            immutable bool runSized = isRunSize(boxes[i].nc);
+            immutable string size = sizeKey(boxes[i].nc);
             if (rankOf[i] != me) {
-                if (leafSized && i !in oldShellKept) shellPool ~= sb;
+                if (runSized && i !in oldShellKept) shellPool[size] ~= sb;
                 continue;
             }
-            if (leafSized && pool.length < maxPool) {
-                pool ~= sb;
+            if (runSized && (size !in pool || pool[size].length < maxPool)) {
+                pool[size] ~= sb;
             } else {
                 foreach (bc; sb.bc) bc.finalize();
                 sb.finalize();
@@ -1135,15 +1271,16 @@ public:
         if (shellConfig is null) shellConfig = new LocalConfig(0);
         foreach (b; 0 .. n) {
             SFluidBlock blk;
+            immutable string size = sizeKey(NL.blocks[b].nc);
             if (newRank[b] != me) {
                 newConfig[b] = shellConfig;
                 if (auto p = b in shellKept) {
                     blk = *p;
                     blk.id = to!int(b);
                     newGlobal[b] = blk;
-                } else if (shellPool.length > 0) {
-                    blk = shellPool[$ - 1];
-                    shellPool.length -= 1;
+                } else if (size in shellPool && shellPool[size].length > 0) {
+                    blk = shellPool[size][$ - 1];
+                    shellPool[size].length -= 1;
                     blk.id = to!int(b);
                     newGlobal[b] = blk;
                 }
@@ -1151,9 +1288,9 @@ public:
             }
             if (keepsHere(b)) {
                 blk = cast(SFluidBlock) oldGlobal[keptFrom[b]];
-            } else if (pool.length > 0) {
-                blk = pool[$ - 1];
-                pool.length -= 1;
+            } else if (size in pool && pool[size].length > 0) {
+                blk = pool[size][$ - 1];
+                pool[size].length -= 1;
                 reused ~= blk;
                 dirty[b] = true;
             } else {
@@ -1172,10 +1309,10 @@ public:
         foreach (b; 0 .. n) {
             if (newGlobal[b] !is null) continue;
             if (newRank[b] != me) {
-                newGlobal[b] = new SFluidBlock(to!int(b), shellJson());
+                newGlobal[b] = new SFluidBlock(to!int(b), shellJson(NL.blocks[b].nc));
                 continue;
             }
-            freshJson[b] = leafJson(NF, b);
+            freshJson[b] = runBlockJson(NF, NL, b);
             auto blk = new SFluidBlock(to!int(b), freshJson[b]);
             newGlobal[b] = blk;
             fresh ~= blk;
@@ -1213,7 +1350,7 @@ public:
         BoundaryCondition[] newBCs;
         foreach (blk; reused) {
             immutable size_t b = blk.id;
-            auto rj = roots[NF.leaves[b].root].blockJson;
+            auto rj = roots[NL.blocks[b].root].blockJson;
             blk.label = format("FluidBlock-%d", b);
             blk.active = getJSONbool(rj, "active", true);
             blk.omegaz = getJSONdouble(rj, "omegaz", 0.0);
@@ -1222,7 +1359,7 @@ public:
             foreach (v; 0 .. g.vertices.length) blk.grid.vertices[v] = g.vertices[v];
             foreach (f; 0 .. 2 * dim) blk.grid.bcTags[f] = g.bcTags[f];
             blk.sync_vertices_from_underlying_grid(0);
-            foreach (f; 0 .. 2 * dim) newBCs ~= replaceBC(blk, f, faceBC(NF, b, f));
+            foreach (f; 0 .. 2 * dim) newBCs ~= replaceBC(blk, f, faceBC(NF, NL, b, f));
         }
         // Kept blocks: new boundary conditions where the neighbouring leaves or their ranks
         // changed; elsewhere the coarse-fine effects only learn their partners' new ids.
@@ -1235,9 +1372,9 @@ public:
         // neighbour lists. (A leaf kept on its rank only; a moved or new leaf is never quiet.)
         bool quiet(size_t b)
         {
-            if (!haveLeaves || nbrs is null) return false;
+            if (!haveLeaves || blockNbrs is null) return false;
             if (keptFrom[b] < 0 || rankOf[keptFrom[b]] != newRank[b]) return false;
-            foreach (m; nbrs[keptFrom[b]]) {
+            foreach (m; blockNbrs[keptFrom[b]]) {
                 if (newIdOfOld[m] < 0 || rankOf[m] != newRank[newIdOfOld[m]]) return false;
             }
             return true;
@@ -1250,8 +1387,8 @@ public:
                 continue;
             }
             foreach (f; 0 .. 2 * dim) {
-                if (faceChanged(to!size_t(keptFrom[b]), b, NF, f) || neighbourMoved(b, f, NF, keptFrom, newRank)) {
-                    newBCs ~= replaceBC(blk, f, faceBC(NF, b, f));
+                if (faceChanged(to!size_t(keptFrom[b]), b, NF, NL, f) || neighbourMoved(b, f, NF, NL, keptFrom, newRank)) {
+                    newBCs ~= replaceBC(blk, f, faceBC(NF, NL, b, f));
                     dirty[b] = true;
                 } else {
                     renumberPartners(blk.bc[f], newIdOfOld);
@@ -1281,21 +1418,30 @@ public:
         mark("exchange-setup");
         exchangeGhostGeometry(&quiet);
         mark("ghost-geometry");
-        foreach (blk; parallel(dirtyBlocks, 1)) {
-            blk.compute_least_squares_setup(0);
-            blk.precompute_stencil_data(0);
-        }
         // Under MPI: proxies of the joins' partners on other ranks, and the halo exchange plan.
-        if (mpi) setUpProxies(NF);
-        // Coarse-fine effects find their partners now, while the ids in their descriptions are current.
+        if (mpi) setUpProxies(NF, NL);
+        // AMR effects find their partners now, while the ids in their descriptions are current; same-level
+        // copies also give their ghost cells the partners' geometry, which the stencils below need.
         foreach (bc; newBCs) {
             foreach (gce; bc.preReconAction) {
                 if (auto p = cast(GhostCellAmrProlong) gce) p.prepare();
                 if (auto r = cast(GhostCellAmrRestrict) gce) r.prepare();
+                if (auto c = cast(GhostCellAmrCopy) gce) c.prepare();
             }
             foreach (bfe; bc.postConvFluxAction ~ bc.postDiffFluxAction) {
                 if (auto x = cast(BFE_AmrReflux) bfe) x.prepare();
             }
+        }
+        // A dirty block's geometry was computed afresh, which extrapolated the ghost cells of its kept
+        // same-level copies too: copy their partners' geometry again.
+        foreach (blk; dirtyBlocks) {
+            foreach (bc; blk.bc) foreach (gce; bc.preReconAction) {
+                if (auto c = cast(GhostCellAmrCopy) gce) c.refreshGeometry();
+            }
+        }
+        foreach (blk; parallel(dirtyBlocks, 1)) {
+            blk.compute_least_squares_setup(0);
+            blk.precompute_stencil_data(0);
         }
         mark("stencils");
         initFluidBlocksGlobalCellIDStarts();
@@ -1336,51 +1482,53 @@ public:
         foreach (p; sel) p.exchange_geometry_phase2();
     }
 
-    /// The description of another rank's leaf block: only its size (all the core keeps of it).
-    JSONValue shellJson()
+    /// The description of another rank's block: only its size (all the core keeps of it).
+    JSONValue shellJson(const int[3] nc)
     {
         JSONValue j = parseJSON("{}");
-        j["nic"] = bs[0]; j["njc"] = bs[1]; j["nkc"] = (dim == 3) ? bs[2] : 1;
+        j["nic"] = nc[0]; j["njc"] = nc[1]; j["nkc"] = (dim == 3) ? nc[2] : 1;
         j["label"] = "";
         return j;
     }
 
     /**
      * Proxies of the remote partners of this rank's coarse-fine joins, reusing
-     * the ones that still stand for the same leaf, then the halo exchange plan.
+     * the ones that still stand for the same block, then the halo exchange plan.
      */
-    void setUpProxies(Forest NF)
+    void setUpProxies(Forest NF, Layout NL)
     {
-        SFluidBlock[LeafKey] old;
+        SFluidBlock[BlockKey] old;
         if (haveLeaves) {
             foreach (id, p; amrCurrentProxies()) {
-                if (id < F.leaves.length) old[Forest.keyOf(F.leaves[id])] = p;
+                if (id < boxes.length) old[BlockKey(boxes[id].root, boxes[id].level, boxes[id].lo, boxes[id].nc)] = p;
             }
         }
         SFluidBlock[int] next;
         foreach (id; amrRemotePartners()) {
-            auto L = NF.leaves[id];
-            if (auto p = Forest.keyOf(L) in old) {
+            const B = NL.blocks[id];
+            if (auto p = blockKey(B) in old) {
                 (*p).id = id;
                 next[id] = *p;
                 continue;
             }
-            auto g = makeLeafGrid(NF, L, P.gridOrder, format("leaf-%d", id));
-            foreach (f; 0 .. 2 * dim) g.bcTags[f] = NF.faceOnRootBoundary(id, f) ? roots[L.root].grid.bcTags[f] : "";
+            auto g = makeBlockGrid(NF, B, P.gridOrder, format("leaf-%d", id));
+            foreach (f; 0 .. 2 * dim) g.bcTags[f] = blockFaceOnRootBoundary(NF, B, f) ? roots[B.root].grid.bcTags[f] : "";
             auto gname = buildPath(workDir, format("proxy-%06d", id) ~ (GlobalConfig.grid_format == "gziptext" ? ".gz" : ""));
             writeStructuredGrid(g, gname, GlobalConfig.grid_format);
-            next[id] = buildProxy(id, shellJson(), gname);
+            next[id] = buildProxy(id, shellJson(B.nc), gname);
             remove(gname);
         }
         amrReplaceProxies(next);
-        amrBuildHaloPlan((int id) => NF.leaves[id].level);
+        amrBuildHaloPlan((int id) => NL.blocks[id].level);
     }
 
-    /// Set the cells' conserved quantities exactly (a block moved from another rank), and decode them.
+    /// Set the cells' conserved quantities exactly (a block moved from another rank, or the leaves of a run
+    /// block that came whole), and decode them. Cells whose values are NaN keep theirs.
     void setU0(FluidBlock blk, double[][] u0)
     {
         immutable size_t ncq = blk.myConfig.cqi.n;
         foreach (c, cell; blk.cells) {
+            if (isNaN(u0[0][c])) continue;
             foreach (q; 0 .. ncq) {
                 version(complex_numbers) {
                     cell.U[0][q] = Complex!double(u0[2 * q][c], u0[2 * q + 1][c]);
@@ -1394,26 +1542,26 @@ public:
         }
     }
 
-    /// The runtime-config entry of leaf b of NF ("block_N"), for building a new block.
-    JSONValue leafJson(Forest NF, size_t b)
+    /// The runtime-config entry of block b of NL ("block_N"), for building a new block.
+    JSONValue runBlockJson(Forest NF, Layout NL, size_t b)
     {
         size_t nf, nm, np;
         JSONValue[] conn;
-        return leafBlockJson(NF, b, templates, true, nf, nm, np, conn);
+        return blockJson(NF, NL, b, templates, true, nf, nm, np, conn);
     }
 
-    /// The boundary condition of face f of leaf b of NF.
-    JSONValue faceBC(Forest NF, size_t b, int f)
+    /// The boundary condition of face f of block b of NL.
+    JSONValue faceBC(Forest NF, Layout NL, size_t b, int f)
     {
         size_t nf, nm, np;
         JSONValue[] conn;
-        return leafFaceBC(NF, b, f, templates, true, nf, nm, np, conn);
+        return blockFaceBC(NF, NL, b, f, templates, true, nf, nm, np, conn);
     }
 
-    /// Did a leaf across face f of new leaf b (whose neighbours are all kept leaves) change rank?
-    bool neighbourMoved(size_t b, int f, Forest NF, const long[] keptFrom, const int[] newRank)
+    /// Is a block across face f of new block b new, or did it change rank?
+    bool neighbourMoved(size_t b, int f, Forest NF, Layout NL, const long[] keptFrom, const int[] newRank)
     {
-        foreach (m; NF.faceNeighbours(b, f, -1)) {
+        foreach (m; classifyFace(NF, NL, b, f).partners) {
             if (keptFrom[m] < 0 || rankOf[keptFrom[m]] != newRank[m]) return true;
         }
         return false;
@@ -1430,21 +1578,18 @@ public:
         foreach (gce; bc.preReconAction) {
             if (auto p = cast(GhostCellAmrProlong) gce) p.coarseId = renum(p.coarseId);
             if (auto r = cast(GhostCellAmrRestrict) gce) foreach (ref k; r.fineIds) k = renum(k);
+            if (auto c = cast(GhostCellAmrCopy) gce) foreach (ref k; c.otherIds) k = renum(k);
         }
         foreach (bfe; bc.postConvFluxAction ~ bc.postDiffFluxAction) {
             if (auto x = cast(BFE_AmrReflux) bfe) foreach (ref k; x.fineIds) k = renum(k);
         }
     }
 
-    /// Did the leaves across face f change between the current forest (leaf iOld) and NF (leaf bNew)?
-    bool faceChanged(size_t iOld, size_t bNew, Forest NF, int f)
+    /// Did the blocks across face f change between the current layout (block iOld) and NL (block bNew)?
+    bool faceChanged(size_t iOld, size_t bNew, Forest NF, Layout NL, int f)
     {
         if (!haveLeaves) return true;
-        auto a = F.faceNeighbours(iOld, f, -1).map!(m => Forest.keyOf(F.leaves[m])).array;
-        auto c = NF.faceNeighbours(bNew, f, -1).map!(m => Forest.keyOf(NF.leaves[m])).array;
-        sort!((x, y) => [x.root, x.level, x.i, x.j, x.k] < [y.root, y.level, y.i, y.j, y.k])(a);
-        sort!((x, y) => [x.root, x.level, x.i, x.j, x.k] < [y.root, y.level, y.i, y.j, y.k])(c);
-        return a != c;
+        return faceKeys(F, lay, iOld, f) != faceKeys(NF, NL, bNew, f);
     }
 
     /**
@@ -1564,15 +1709,6 @@ public:
         if (exists(bfile)) copy(bfile, buildPath(dir, "amr-boundary.json"));
     }
 
-    /// The leaves' ranks by cost, in forest order; group by group if time groups step apart.
-    int[] partitionLeaves(const Forest NF, const double[] cost)
-    {
-        import lmr.amr.subcycle : amr_subcycle_groups;
-        auto groupOf = amr_subcycle_groups();
-        if (groupOf is null || !P.balanceGroups) return partitionBlocks(cost, nranks);
-        return partitionBlocksByGroup(cost, NF.leaves.map!(L => groupOf[L.level]).array, nranks);
-    }
-
     void writeSnapshot(int tindx)
     {
         {
@@ -1626,6 +1762,16 @@ public:
             foreach (L; F.leaves) leavesJ ~= JSONValue([cast(long) L.root, cast(long) L.level, L.idx[0], L.idx[1], L.idx[2]]);
         }
         fj["leaves"] = leavesJ;
+        // The run blocks, in block order (root, level, lo in fcu, cells per direction), when any holds more than one leaf.
+        if (haveLeaves && lay.nMerged() > 0) {
+            JSONValue[] blocksJ;
+            foreach (B; lay.blocks) {
+                blocksJ ~= JSONValue([cast(long) B.root, cast(long) B.level, B.lo[0], B.lo[1], B.lo[2],
+                                      cast(long) B.nc[0], cast(long) B.nc[1], cast(long) B.nc[2]]);
+            }
+            fj["blocks"] = blocksJ;
+            fj["run_block_size"] = P.runBlockSize[0 .. dim].dup;
+        }
         if (GlobalConfig.is_master_task) writeJSON(buildPath(snapshotDirectory(tindx), "amr-forest.json"), fj);
     }
 }

@@ -65,7 +65,8 @@ class Snapshot:
             j = json.load(open(fj))
             if j.get("adapted"):
                 self.block_size = j["block_size"]
-                levels = [leaf[1] for leaf in j["leaves"]]
+                # Run blocks (blocks of several leaves) have their own list; otherwise one block per leaf.
+                levels = [b[1] for b in j["blocks"]] if "blocks" in j else [leaf[1] for leaf in j["leaves"]]
         nb = len([f for f in os.listdir(d) if re.fullmatch(r"fluid-\d+", f)])
         nv = len(self.names)
         parts = [np.fromfile(os.path.join(d, "fluid-%04d" % b)).reshape(nv, -1) for b in range(nb)]
@@ -171,7 +172,8 @@ def cost(case):
                 cpb = int(m.group(1)) if m else cpb
             else:
                 w = line.split()
-                rows.append((int(w[0]), int(w[2]) * cpb))
+                # Newer logs give the cells (blocks may differ in size); older ones blocks of cpb cells.
+                rows.append((int(w[0]), int(w[4]) if len(w) > 4 else int(w[2]) * cpb))
         cs = sum(c * max(0, (rows[i + 1][0] if i + 1 < len(rows) else steps) - st) for i, (st, c) in enumerate(rows))
         sub = os.path.join(case, "lmrsim", "amr", "cellsteps.txt")
         if os.path.exists(sub):

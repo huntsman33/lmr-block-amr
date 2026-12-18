@@ -33,6 +33,13 @@ import nm.number;
 
 import lmr.amr.forest;
 
+/**
+ * Cells per leaf, per direction, if the linear transfer is to treat leaf edges inside an old run block
+ * as block edges (no slope across them, as for a block of one leaf); 0: off. For tests only: merged
+ * runs then give exactly the solution of unmerged ones (regrid.d, LMR_AMR_LEAF_EDGE_SLOPES).
+ */
+__gshared int[3] transferLeafEdgeCells = [0, 0, 0];
+
 class OldBlock {
     int id;          // block id in the input simulation
     int root;
@@ -313,6 +320,8 @@ double[][] transferToLeaf(const Forest F, OldSolution S, const Leaf L, Structure
                             int[3] cm = ci, cp = ci;
                             cm[d] -= 1; cp[d] += 1;
                             if (cm[d] < 0 || cp[d] >= ob.nc[d]) continue;
+                            if (transferLeafEdgeCells[d] > 0 && (cm[d] / transferLeafEdgeCells[d] != ci[d] / transferLeafEdgeCells[d]
+                                                                 || cp[d] / transferLeafEdgeCells[d] != ci[d] / transferLeafEdgeCells[d])) continue;
                             immutable size_t im = ob.cellIndex(cm), ip = ob.cellIndex(cp);
                             foreach (v; 0 .. nvars) {
                                 if (vi.isGeometry[v]) continue;

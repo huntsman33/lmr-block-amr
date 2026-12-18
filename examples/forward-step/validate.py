@@ -159,8 +159,9 @@ class Run:
                     m = re.search(r"cells per block: (\d+)", ln)
                     cpb = int(m.group(1)) if m else cpb
                     continue
-                st, _, nb, _ = ln.split()
-                rows.append((int(st), int(nb) * cpb))
+                w = ln.split()
+                # Newer logs give the cells (run blocks differ in size); older ones blocks of cpb cells.
+                rows.append((int(w[0]), int(w[4]) if len(w) > 4 else int(w[2]) * cpb))
             cs = 0
             for i, (st, cells) in enumerate(rows):
                 nxt = rows[i + 1][0] if i + 1 < len(rows) else steps

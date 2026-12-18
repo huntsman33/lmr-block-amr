@@ -8,6 +8,8 @@
 --       mode = "block",            -- tree of structured blocks; "cell" is reserved
 --       max_level = 2,             -- levels above the base blocks
 --       block_size = {16, 16},     -- cells per leaf; each base block must hold a whole number of leaves
+--       run_block_size = {32, 32}, -- optional: run complete groups of same-level leaves as one block of up
+--                                  -- to this size (block_size times a power of two; default: block_size)
 --       sensor = "pressure_jump",  -- or "density_jump"
 --       f_refine = 0.1,            -- refine a block if any cell's sensor exceeds this
 --       f_coarsen = 0.05,          -- coarsen a family if every cell's sensor is below this
@@ -36,6 +38,7 @@ amr.defaults = {
    mode = "block",
    max_level = 2,
    block_size = {16, 16, 16},
+   run_block_size = {},    -- cells per run block (block_size times a power of two); empty: block_size, no merging
    sensor = "pressure_jump",
    f_refine = 0.1,
    f_coarsen = 0.05,
@@ -95,6 +98,20 @@ function amr.check(s)
       local n = bs[d] or bs[#bs]
       if n < 2 or n % 2 ~= 0 then
          error(string.format("config.amr.block_size[%d] = %s must be even and at least 2.", d, tostring(n)))
+      end
+   end
+   local rbs = s.run_block_size
+   if #rbs > 0 then
+      local m
+      for d = 1, dims do
+         local n, r = bs[d] or bs[#bs], rbs[d] or rbs[#rbs]
+         local k = 0
+         while n * 2^k < r do k = k + 1 end
+         if n * 2^k ~= r or (m and k ~= m) then
+            error(string.format("config.amr.run_block_size[%d] = %s must be block_size times one power of two " ..
+                                "(the same in every direction).", d, tostring(r)))
+         end
+         m = k
       end
    end
    for _, blk in ipairs(fluidBlocks or {}) do

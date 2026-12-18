@@ -79,7 +79,7 @@ SFluidBlock amrPartnerBlock(int id)
 }
 
 /// The partners (block, face) of every AMR coarse-fine effect on face f of blk.
-private struct Partner { int blk, face; bool fineSide; bool reflux; }
+private struct Partner { int blk, face; bool fineSide; bool reflux; bool copy; }
 
 private Partner[] partnersOf(FluidBlock blk, int f)
 {
@@ -88,6 +88,9 @@ private Partner[] partnersOf(FluidBlock blk, int f)
         if (auto p = cast(GhostCellAmrProlong) gce) ps ~= Partner(p.coarseId, p.coarseFace, true, false);
         if (auto r = cast(GhostCellAmrRestrict) gce) {
             foreach (k; 0 .. r.fineIds.length) ps ~= Partner(r.fineIds[k], r.fineFaces[k], false, false);
+        }
+        if (auto c = cast(GhostCellAmrCopy) gce) {
+            foreach (k; 0 .. c.otherIds.length) ps ~= Partner(c.otherIds[k], c.otherFaces[k], false, false, true);
         }
     }
     foreach (bfe; blk.bc[f].postConvFluxAction ~ blk.bc[f].postDiffFluxAction) {
@@ -205,6 +208,7 @@ version(mpi_parallel) { private MPI_Comm amrComm; private bool haveComm; }
 
 enum int fineLayers = 4;   // a coarse ghost layer n averages fine depths 2n and 2n+1
 enum int coarseLayers = 2; // a fine ghost is prolonged from a coarse cell and its inner neighbour
+enum int sameLayers = 2;   // a same-level copy fills two ghost layers
 
 /**
  * Work out the messages for the current joins (after start-up and after every
@@ -238,7 +242,11 @@ void amrBuildHaloPlan(scope int delegate(int) levelOf = null)
                     if (amrBlockIsLocal(p.blk)) continue;
                     immutable int r = GlobalConfig.mpi_rank_for_block[p.blk];
                     immutable int L = levelOf ? levelOf(blk.id) : 0, Lp = levelOf ? levelOf(p.blk) : 0;
-                    if (p.fineSide) {
+                    if (p.copy) {
+                        // Same level: each side sends the two layers behind its own face.
+                        add(sf, r, Item(blk.id, to!int(f), sameLayers, Lp), "sf");
+                        add(rf, r, Item(p.blk, p.face, sameLayers, L), "rf");
+                    } else if (p.fineSide) {
                         // This block is fine; the partner is coarse.
                         add(sf, r, Item(blk.id, to!int(f), fineLayers, Lp), "sf");
                         add(sx, r, Item(blk.id, to!int(f), 0, L), "sx");

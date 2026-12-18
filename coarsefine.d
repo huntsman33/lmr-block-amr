@@ -87,6 +87,8 @@ GhostCellEffect make_amr_GCE_from_json(JSONValue jsonData, int blk_id, int bound
                                        face_index(getJSONstring(jsonData, "other_face", "none")));
     case "amr_restrict":
         return new GhostCellAmrRestrict(blk_id, boundary, otherBlocks(jsonData), otherFaces(jsonData));
+    case "amr_copy":
+        return new GhostCellAmrCopy(blk_id, boundary, otherBlocks(jsonData), otherFaces(jsonData));
     default:
         return null;
     }
@@ -121,6 +123,13 @@ private int[] otherFaces(JSONValue j)
 
 /// +1 for the east, north and top faces of a structured block; -1 for the others.
 int outwardSign(int face) { return (face % 2 == 1) ? 1 : -1; }
+
+/**
+ * Cells per leaf, per direction, if prolongation is to treat leaf edges inside a coarse run block
+ * as block edges (zero tangential slope there, as for a block of one leaf); 0: off. For tests only:
+ * merged runs then give exactly the solution of unmerged ones (regrid.d, LMR_AMR_LEAF_EDGE_SLOPES).
+ */
+__gshared int[3] amrLeafEdgeCells = [0, 0, 0];
 
 /// The structured block with this id: local, or this rank's proxy of a remote one (halo.d).
 SFluidBlock localStructuredBlock(int id, string who)
@@ -450,6 +459,7 @@ private:
                     foreach (side; 0 .. 2) {
                         long idx = cast(long) ijk[d] + (side == 0 ? -1 : 1);
                         if (idx < 0 || idx >= cn[d]) continue;
+                        if (amrLeafEdgeCells[d] > 0 && idx / amrLeafEdgeCells[d] != cast(long) ijk[d] / amrLeafEdgeCells[d]) continue;
                         size_t[3] q = ijk;
                         q[d] = cast(size_t) idx;
                         st.nbr[d][side] = coarse.get_cell(q[0], q[1], q[2]);
@@ -633,6 +643,104 @@ private:
                         sources[i][layer] ~= cellBehind(j.fineBlk[k], j.fineBoundary[k], ff, 2 * layer + d2);
                     }
                 }
+            }
+        }
+        ready = true;
+    }
+}
+
+// --- Same-level copy (run blocks, EILMER_PATCH_AMR.md §19) ---
+
+/**
+ * A face whose same-level neighbours do not match it whole (a run block next to smaller blocks of
+ * its level, or the reverse): each ghost cell, two layers deep, takes the flow state of the partner
+ * cell in its place, as a full-face copy does, from whichever partner block lies across that part of
+ * the face. Its geometry is copied once (prepare, before the stencils are worked out). Both sides
+ * then compute the same face fluxes from the same data, so the join conserves without refluxing.
+ * Unlike a full-face copy, the ghost cells are not marked interior: viscous gradients are not
+ * exchanged here, so run blocks use this join in inviscid runs only (blocks.d).
+ */
+class GhostCellAmrCopy : GhostCellEffect {
+public:
+    /// Match the ghost cells with their partner cells and copy their geometry now.
+    void prepare() { if (!ready) build(); }
+
+    /// Copy the partner cells' geometry into the ghost cells again (after the block's geometry was
+    /// computed afresh, which extrapolates every ghost cell).
+    void refreshGeometry()
+    {
+        if (!ready) { build(); return; }
+        foreach (i, g; ghosts) g.copy_values_from(sources[i], CopyDataOption.grid);
+    }
+
+    int[] otherIds;
+    int[] otherFaces;
+
+    this(int id, int boundary, int[] otherIds, int[] otherFaces)
+    {
+        super(id, boundary, "AmrCopy");
+        if (otherIds.length != otherFaces.length || otherIds.length == 0) {
+            throw new Error("AmrCopy: other_blocks and other_faces must be non-empty and of equal length.");
+        }
+        this.otherIds = otherIds.dup;
+        this.otherFaces = otherFaces.dup;
+    }
+
+    override string toString() const
+    {
+        return format("AmrCopy(other_blocks=%s)", otherIds);
+    }
+
+    override void apply_unstructured_grid(double t, int gtl, int ftl)
+    {
+        throw new Error("AmrCopy is only for structured blocks.");
+    }
+
+    override void apply_for_interface_unstructured_grid(double t, int gtl, int ftl, FVInterface f)
+    {
+        throw new Error("AmrCopy is only for structured blocks.");
+    }
+
+    override void apply_for_interface_structured_grid(double t, int gtl, int ftl, FVInterface f) {}
+
+    override void apply_structured_grid(double t, int gtl, int ftl)
+    {
+        if (!ready) build();
+        foreach (i, g; ghosts) g.fs.copy_values_from(*(sources[i].fs));
+    }
+
+private:
+    bool ready;
+    FluidFVCell[] ghosts, sources;
+
+    void build()
+    {
+        auto me = cast(SFluidBlock) blk;
+        if (me is null) throw new Error("AmrCopy: block is not structured.");
+        // The partners' faces on their joined boundaries, with their blocks.
+        FVInterface[] pfaces;
+        SFluidBlock[] pblk;
+        int[] pbnd;
+        foreach (k, id; otherIds) {
+            auto ob = localStructuredBlock(id, "AmrCopy");
+            foreach (f; ob.bc[otherFaces[k]].faces) { pfaces ~= f; pblk ~= ob; pbnd ~= otherFaces[k]; }
+        }
+        ghosts.length = 0;
+        sources.length = 0;
+        foreach (ff; blk.bc[which_boundary].faces) {
+            immutable size_t j = nearestFace(pfaces, ff.pos);
+            // The faces coincide: their midpoints agree to round-off of the face size.
+            immutable double tol = 1.0e-6 * fmax(ff.length.re, 1.0e-300);
+            if (distance_between(pfaces[j].pos, ff.pos).re > tol) {
+                throw new Error(format("AmrCopy: block %d face %s has no matching face on blocks %s.",
+                                       blk.id, face_name[which_boundary], otherIds));
+            }
+            auto g = ghostsOf(which_boundary, ff);
+            foreach (layer; 0 .. 2) {
+                auto src = cellBehind(pblk[j], pbnd[j], pfaces[j], layer);
+                g[layer].copy_values_from(src, CopyDataOption.grid);
+                ghosts ~= g[layer];
+                sources ~= src;
             }
         }
         ready = true;

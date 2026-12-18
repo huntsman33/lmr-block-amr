@@ -6,6 +6,7 @@ LMR_AMR_FILES := $(AMR_DIR)/coarsefine.d \
 	$(AMR_DIR)/regrid.d \
 	$(AMR_DIR)/subcycle.d \
 	$(AMR_DIR)/adapt.d \
+	$(AMR_DIR)/blocks.d \
 	$(AMR_DIR)/forest.d \
 	$(AMR_DIR)/gridinterp.d \
 	$(AMR_DIR)/transfer.d \
