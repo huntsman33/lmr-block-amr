@@ -1,13 +1,13 @@
 diff --git a/src/lmr/flowsolution.d b/src/lmr/flowsolution.d
-index 1f8c1d92..63439595 100644
 --- a/src/lmr/flowsolution.d
 +++ b/src/lmr/flowsolution.d
-@@ -88,6 +88,20 @@ public:
+@@ -88,6 +88,22 @@ public:
          grid_motion = grid_motion_from_name(jsonData["grid_motion"].str);
          auto nBlocksOrig = jsonData["nfluidblock"].integer;
          // -- end initialising from JSONData
 +        bool amrLeaves = false;
 +        int amrCellsPerBlock = 0;
++        int[] amrCellsOfBlock; // per block, when the blocks differ in size (run blocks)
 +        version(amr) {
 +            // H6: a snapshot of an in-loop AMR run holds its own leaf blocks (src/lmr/amr/post.d):
 +            // read them all, each with its grid from the snapshot and its base block's settings.
@@ -18,12 +18,13 @@ index 1f8c1d92..63439595 100644
 +                nBlocksOrig = amrLayout.nBlocks;
 +                amrLeaves = true;
 +                amrCellsPerBlock = amrLayout.cellsPerBlock;
++                amrCellsOfBlock = amrLayout.cellsOfBlock;
 +            }
 +        }
  
          // Make a decision about how many blocks to work with.
          // If the caller supplied a number, use that.
-@@ -110,19 +124,25 @@ public:
+@@ -110,19 +126,25 @@ public:
          auto listFileLine = listFile.readln().chomp(); // only comments on the first line
          //
          foreach (ib; 0 .. nBlocks) {
@@ -36,7 +37,7 @@ index 1f8c1d92..63439595 100644
 +            if (amrLeaves) {
 +                ib_chk = to!int(ib);
 +                gridTypeName = "structured_grid";
-+                ncells = amrCellsPerBlock;
++                ncells = (ib < amrCellsOfBlock.length) ? amrCellsOfBlock[ib] : amrCellsPerBlock;
 +            } else {
 +                listFileLine = listFile.readln().chomp();
 +                formattedRead(listFileLine, " %d %s %s %d", &ib_chk, &gridTypeName, &label, &ncells);

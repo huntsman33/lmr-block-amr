@@ -29,6 +29,7 @@ struct AmrSnapshotLayout {
     bool adapted;
     size_t nBlocks;
     int cellsPerBlock;
+    int[] cellsOfBlock; // per block, if its "blocks" list gives them sizes of their own (run blocks, §19)
 }
 
 /**
@@ -63,5 +64,16 @@ AmrSnapshotLayout amr_snapshot_layout(int snapshot, string dir, ref JSONValue cf
     L.nBlocks = leaves.length;
     L.cellsPerBlock = 1;
     foreach (v; fj["block_size"].array) L.cellsPerBlock *= to!int(v.integer);
+    if ("blocks" in fj) {
+        // Run blocks: blocks are not leaves. Each takes the settings of its base block, and has its own size.
+        auto blocks = fj["blocks"].array;
+        foreach (ib, bv; blocks) {
+            auto a = bv.array;
+            cfg["block_" ~ to!string(ib)] = base[a[0].integer];
+            L.cellsOfBlock ~= to!int(a[5].integer * a[6].integer * a[7].integer);
+        }
+        cfg["nfluidblock"] = cast(long) blocks.length;
+        L.nBlocks = blocks.length;
+    }
     return L;
 }

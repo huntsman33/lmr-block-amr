@@ -42,6 +42,7 @@ import lmr.amr.gridinterp;
 import lmr.amr.forest;
 import lmr.amr.transfer;
 import lmr.amr.adapt;
+import lmr.amr.blocks;
 
 immutable string usage = `lmr-amr: offline block-structured AMR for Eilmer 5 (lmr)
 
@@ -736,13 +737,34 @@ int snapshotCommand(string[] args)
     F.setLeaves(leaves);
     StructuredGrid[] grids;
     double[][][] data;
-    foreach (b; 0 .. leaves.length) {
-        auto g = readStructuredGrid(gridFile(S.dir, snapshot, to!int(b), S.gridFmt), S.gridFmt);
-        while (g.bcTags.length < 2 * dim) g.bcTags ~= "";
-        foreach (f; 0 .. 2 * dim) g.bcTags[f] = F.faceOnRootBoundary(b, f) ? roots[leaves[b].root].grid.bcTags[f] : "";
-        grids ~= g;
-        data ~= readFluidFile(fluidFile(S.dir, snapshot, to!int(b), S.fieldFmt), S.fieldFmt, vars.length,
-                              F.cellsPerLeaf());
+    if ("blocks" in fj) {
+        // Run blocks (§19): the standalone directory has one block per leaf, cut from them (the grids are
+        // the leaves' to the bit, so the solution is the same).
+        auto lay = layoutFromList(F, fj["blocks"].array, true);
+        double[][][] blockData;
+        foreach (b, B; lay.blocks) {
+            blockData ~= readFluidFile(fluidFile(S.dir, snapshot, to!int(b), S.fieldFmt), S.fieldFmt, vars.length,
+                                       B.ncells());
+        }
+        foreach (li, L; leaves) {
+            auto g = makeLeafGrid(F, L, P.gridOrder, format("leaf-%d", li));
+            foreach (f; 0 .. 2 * dim) g.bcTags[f] = F.faceOnRootBoundary(li, f) ? roots[L.root].grid.bcTags[f] : "";
+            grids ~= g;
+            auto src = blockData[lay.blockOf[li]];
+            auto idx = leafCellsInBlock(F, lay, li);
+            auto d = new double[][](vars.length, idx.length);
+            foreach (v; 0 .. vars.length) foreach (c, i; idx) d[v][c] = src[v][i];
+            data ~= d;
+        }
+    } else {
+        foreach (b; 0 .. leaves.length) {
+            auto g = readStructuredGrid(gridFile(S.dir, snapshot, to!int(b), S.gridFmt), S.gridFmt);
+            while (g.bcTags.length < 2 * dim) g.bcTags ~= "";
+            foreach (f; 0 .. 2 * dim) g.bcTags[f] = F.faceOnRootBoundary(b, f) ? roots[leaves[b].root].grid.bcTags[f] : "";
+            grids ~= g;
+            data ~= readFluidFile(fluidFile(S.dir, snapshot, to!int(b), S.fieldFmt), S.fieldFmt, vars.length,
+                                  F.cellsPerLeaf());
+        }
     }
     size_t nFullFace, nCoarseFine, nPhysical;
     JSONValue[] connections;
@@ -877,10 +899,20 @@ int vtkCommand(string[] args)
             auto fj = readJSON(fjName);
             size_t cpl = 1;
             foreach (v; fj["block_size"].array) cpl *= v.integer;
-            foreach (b, lv; fj["leaves"].array) {
-                grids ~= readStructuredGrid(gridFile(S.dir, n, to!int(b), S.gridFmt), S.gridFmt);
-                levels ~= to!int(lv.array[1].integer);
-                ncells ~= cpl;
+            if ("blocks" in fj) {
+                // Run blocks (§19): each with its own level and size.
+                foreach (b, bv; fj["blocks"].array) {
+                    auto a = bv.array;
+                    grids ~= readStructuredGrid(gridFile(S.dir, n, to!int(b), S.gridFmt), S.gridFmt);
+                    levels ~= to!int(a[1].integer);
+                    ncells ~= a[5].integer * a[6].integer * a[7].integer;
+                }
+            } else {
+                foreach (b, lv; fj["leaves"].array) {
+                    grids ~= readStructuredGrid(gridFile(S.dir, n, to!int(b), S.gridFmt), S.gridFmt);
+                    levels ~= to!int(lv.array[1].integer);
+                    ncells ~= cpl;
+                }
             }
         } else {
             foreach (b; 0 .. S.nblocks) {
