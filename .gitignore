@@ -13,3 +13,7 @@ gpu/amr-cpu-*
 gpu/amr-gpu-*
 *.so
 __pycache__/
+
+# Figure outputs: only the PNGs the README uses (and savings.csv) are committed.
+docs/img/*.pdf
+docs/img/*.caption.txt
