@@ -40,3 +40,10 @@ mesh; the experiment gives 1.41 and inviscid theory 1.400.
   uniform 64. The boundary layer and the shocks between them need most of the domain refined, and the base mesh is already
   clustered at the plate.
 - **Uniform 32 is too coarse** to hold the boundary layer, so it says nothing about the interaction.
+
+## Run blocks (2026-12-19)
+
+`SWBLI_RUNBS=16 ./run-study.sh amr 2 -t12-rb16` runs complete groups of same-level 8×8 leaves as 16×16 blocks
+(`EILMER_PATCH_AMR.md` §19). With 2 levels the results are those of the table above: separation at 37.72 mm,
+reattachment at 58.12 mm, C_f ahead of the bubble −3.04%, with the same cell-steps. On the Azure D8as_v4 a cell-step
+costs 21% less on one rank.

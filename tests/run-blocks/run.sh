@@ -6,7 +6,12 @@
 # run's, cell for cell, bit for bit. Cases: the forward step (2D, two levels of 8x8 leaves, run blocks of
 # 16x16) in shared memory, on 4 ranks, subcycled and restarted halfway; the Sedov blast (3D, one level of
 # 4^3 leaves, run blocks of 8^3) on 4 ranks. Without the switch, merged runs must stay close (the slopes
-# inside coarse run blocks are then second order). Runs go in $STUDY (default ./study).
+# inside coarse run blocks are then second order). The viscous flat plate (two levels, run blocks of
+# 16x16) checks hooks H15-H17: on 4 ranks it must equal shared memory bit for bit, and it must stay close
+# to one block per leaf (not equal: the core treats a block's boundary faces apart from its interior
+# ones when it works out viscous gradients). The hooks change its solution too little to show there, so
+# LMR_AMR_CHECK_COPY_FLUX=1 also checks that both sides of every same-level copy carry the same fluxes
+# (about 1e-12 with the hooks, of order 1 without). Runs go in $STUDY (default ./study).
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 STUDY=${STUDY:-$PWD/study}
@@ -35,8 +40,19 @@ sedov() { # sedov <name> <ranks or ""> <run block size or "">
       solve "$np"; summary "$1" > /dev/null )
     grep -q "STOP-REASON: maximum-time" run.log || { echo "FAIL: $1 did not finish:"; grep -m1 "rror" run.log || tail -3 run.log; exit 1; }
 }
+plate() { # plate <name> <ranks or ""> <run block size or "">
+    local d="$STUDY/$1" np=$2 rb=$3
+    rm -rf "$d"; mkdir -p "$d"; cd "$d"
+    cp "$E"/flat-plate/{grid.lua,job.lua,ideal-air.lua} .
+    ( export PLATE_NY=24 PLATE_NX=96 PLATE_SPLIT=1 PLATE_LEVELS=2 PLATE_TEND=0.2
+      if [ -n "$rb" ]; then export PLATE_RUNBS=$rb; fi
+      { lmr prep-gas -i ideal-air.lua -o ideal-air.gas && lmr prep-grid --job=grid.lua && lmr prep-sim --job=job.lua; } > prep.log 2>&1 \
+          || { echo "FAIL: prep of $1:"; tail -3 prep.log; exit 1; }
+      solve "$np"; summary "$1" > /dev/null )
+    grep -q "STOP-REASON: maximum-time" run.log || { echo "FAIL: $1 did not finish:"; grep -m1 "rror" run.log || tail -3 run.log; exit 1; }
+}
 
-export LMR_AMR_LEAF_EDGE_SLOPES=1
+export LMR_AMR_LEAF_EDGE_SLOPES=1 LMR_AMR_CHECK_COPY_FLUX=1
 step step-leaves "" ""
 step step-merged "" 16
 step step-merged-np4 4 16
@@ -46,6 +62,9 @@ rm -rf "$STUDY/step-restart"; cp -r "$STUDY/step-merged" "$STUDY/step-restart"
 ( cd "$STUDY/step-restart" && lmr run --snapshot-start=2 > run.log 2>&1 )
 sedov sedov-leaves "" ""
 sedov sedov-merged-np4 4 8
+plate plate-leaves "" ""
+plate plate-merged "" 16
+plate plate-merged-np4 4 16
 unset LMR_AMR_LEAF_EDGE_SLOPES
 step step-merged-slopes "" 16
 
@@ -94,6 +113,21 @@ compare("step-leaves", "step-merged-np4", 0.0, "forward step, merged on 4 ranks"
 compare("step-sub-leaves", "step-sub-merged", 0.0, "forward step subcycled, merged")
 compare("step-merged", "step-restart", 1e-6, "forward step, merged, restarted halfway")
 compare("sedov-leaves", "sedov-merged-np4", 0.0, "Sedov 3D, merged on 4 ranks")
+compare("plate-merged", "plate-merged-np4", 0.0, "flat plate (viscous), merged on 4 ranks against shared memory")
+compare("plate-leaves", "plate-merged", 1e-2, "flat plate (viscous), merged against one block per leaf (close, not equal)")
+def copy_flux(case, need):
+    global ok
+    lines = [l for l in open(os.path.join(case, "run.log")) if l.startswith("AMR copy-flux check")]
+    worst = float(lines[-1].split()[-1]) if lines else 0.0
+    good = worst < 1e-6 and (lines or not need)
+    ok &= bool(good)
+    print("%s: %s, fluxes on both sides of same-level copies: worst mismatch %.1e%s"
+          % ("pass" if good else "FAIL", case, worst, "" if lines else " (no mismatch reported)"))
+
+for case in ("step-merged", "step-merged-np4", "step-sub-merged", "sedov-merged-np4"):
+    copy_flux(case, False)
+copy_flux("plate-merged", True)
+copy_flux("plate-merged-np4", True)
 compare("step-leaves", "step-merged-slopes", 2e-2, "forward step, merged with second-order slopes inside run blocks (close, not equal)")
 sys.exit(0 if ok else 1)
 PY

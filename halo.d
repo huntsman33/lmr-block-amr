@@ -34,6 +34,7 @@ import std.array;
 import std.conv;
 import std.format;
 import std.json;
+import std.math;
 import std.stdio;
 
 import geom;
@@ -173,6 +174,7 @@ void amrReplaceProxies(SFluidBlock[int] next)
 /// The cells of block blk behind its face `face`, `layers` deep (flow), or its faces there (flux).
 private struct Item {
     int blk, face, layers;
+    bool copy; // a same-level copy (amr_copy): its gradients, shock values and mu_t, k_t cross later too
     // When subcycling, the AMR level whose steps need this item: for flow the level of the
     // block whose ghost cells are filled from it, for fluxes that of the fine block they belong to.
     int level;
@@ -244,19 +246,19 @@ void amrBuildHaloPlan(scope int delegate(int) levelOf = null)
                     immutable int L = levelOf ? levelOf(blk.id) : 0, Lp = levelOf ? levelOf(p.blk) : 0;
                     if (p.copy) {
                         // Same level: each side sends the two layers behind its own face.
-                        add(sf, r, Item(blk.id, to!int(f), sameLayers, Lp), "sf");
-                        add(rf, r, Item(p.blk, p.face, sameLayers, L), "rf");
+                        add(sf, r, Item(blk.id, to!int(f), sameLayers, true, Lp), "sf");
+                        add(rf, r, Item(p.blk, p.face, sameLayers, true, L), "rf");
                     } else if (p.fineSide) {
                         // This block is fine; the partner is coarse.
-                        add(sf, r, Item(blk.id, to!int(f), fineLayers, Lp), "sf");
-                        add(sx, r, Item(blk.id, to!int(f), 0, L), "sx");
-                        add(rf, r, Item(p.blk, p.face, coarseLayers, L), "rf");
+                        add(sf, r, Item(blk.id, to!int(f), fineLayers, false, Lp), "sf");
+                        add(sx, r, Item(blk.id, to!int(f), 0, false, L), "sx");
+                        add(rf, r, Item(p.blk, p.face, coarseLayers, false, L), "rf");
                     } else if (p.reflux) {
-                        add(rx, r, Item(p.blk, p.face, 0, Lp), "rx");
+                        add(rx, r, Item(p.blk, p.face, 0, false, Lp), "rx");
                     } else {
                         // This block is coarse; the partner is fine.
-                        add(sf, r, Item(blk.id, to!int(f), coarseLayers, Lp), "sf");
-                        add(rf, r, Item(p.blk, p.face, fineLayers, L), "rf");
+                        add(sf, r, Item(blk.id, to!int(f), coarseLayers, false, Lp), "sf");
+                        add(rf, r, Item(p.blk, p.face, fineLayers, false, L), "rf");
                     }
                 }
             }
@@ -434,6 +436,7 @@ void amr_exchange_flow()
 /// cells are corrected once the finer group has caught up.
 void amr_exchange_fluxes(int gtl)
 {
+    if (checkCopyFlux()) reportCopyFluxMismatch();
     import lmr.amr.coarsefine : amrSubcycleActive;
     version(mpi_parallel) {
         if (GlobalConfig.in_mpi_context) {
@@ -608,3 +611,149 @@ void checkMpiScope(bool haveJoins)
 
 /// The current proxies, by block id (for reuse across a regrid).
 SFluidBlock[int] amrCurrentProxies() { return proxies; }
+
+// --- Same-level copies: the core's later exchanges (H15-H17) ---
+
+/// Test switch LMR_AMR_CHECK_COPY_FLUX=1: check that both sides of each same-level copy on this rank
+/// carry the same fluxes, and print the worst mismatch whenever it grows (tests/run-blocks).
+private __gshared int copyFluxSwitch = -1; // not read yet
+private __gshared double worstCopyFlux = 0.0;
+private bool checkCopyFlux()
+{
+    if (copyFluxSwitch < 0) {
+        import std.process : environment;
+        copyFluxSwitch = environment.get("LMR_AMR_CHECK_COPY_FLUX", "0") == "1" ? 1 : 0;
+    }
+    return copyFluxSwitch == 1;
+}
+
+private void reportCopyFluxMismatch()
+{
+    double w = 0.0;
+    foreach (blk; localFluidBlocks) foreach (bc; blk.bc) foreach (gce; bc.preReconAction) {
+        if (auto c = cast(GhostCellAmrCopy) gce) w = fmax(w, c.fluxMismatch());
+    }
+    if (w > worstCopyFlux) {
+        worstCopyFlux = w;
+        writefln("AMR copy-flux check: step %d, worst mismatch so far %.3e", SimState.step, w);
+    }
+}
+
+/// Doubles per cell of a viscous gradient (every field FlowGradients.copy_values_from copies).
+private size_t gradSize(const FluidFVCell c)
+{
+    size_t n = 9 + 3;
+    version(multi_species_gas) { n += 3 * c.grad.massf.length; }
+    version(multi_T_gas) { n += 3 * c.grad.T_modes.length; }
+    version(turbulence) { n += 6; }
+    version(complex_numbers) { n *= 2; }
+    return n;
+}
+
+private void packGrad(const FluidFVCell c, double[] buf, ref size_t i)
+{
+    auto g = c.grad;
+    foreach (r; 0 .. 3) foreach (k; 0 .. 3) put(buf, i, g.vel[r][k]);
+    version(multi_species_gas) { foreach (ref m; g.massf) foreach (k; 0 .. 3) put(buf, i, m[k]); }
+    foreach (k; 0 .. 3) put(buf, i, g.T[k]);
+    version(multi_T_gas) { foreach (ref m; g.T_modes) foreach (k; 0 .. 3) put(buf, i, m[k]); }
+    version(turbulence) { foreach (t; 0 .. 2) foreach (k; 0 .. 3) put(buf, i, g.turb[t][k]); }
+}
+
+private void unpackGrad(FluidFVCell c, const double[] buf, ref size_t i)
+{
+    auto g = c.grad;
+    foreach (r; 0 .. 3) foreach (k; 0 .. 3) g.vel[r][k] = take(buf, i);
+    version(multi_species_gas) { foreach (ref m; g.massf) foreach (k; 0 .. 3) m[k] = take(buf, i); }
+    foreach (k; 0 .. 3) g.T[k] = take(buf, i);
+    version(multi_T_gas) { foreach (ref m; g.T_modes) foreach (k; 0 .. 3) m[k] = take(buf, i); }
+    version(turbulence) { foreach (t; 0 .. 2) foreach (k; 0 .. 3) g.turb[t][k] = take(buf, i); }
+}
+
+enum CopyExtra { gradients, shock, turbulence }
+
+/**
+ * Under MPI, refresh the proxies' cells behind same-level copies with one more quantity of their
+ * partners' (each side sends the cells behind its own joined face, as for the flow), then let every
+ * local same-level copy take it into its ghost cells.
+ */
+private void exchangeCopyExtra(CopyExtra what)
+{
+    version(mpi_parallel) {
+        if (GlobalConfig.in_mpi_context && haloReady && peers.length > 0) {
+            size_t perCell(const FluidFVCell c) {
+                final switch (what) {
+                case CopyExtra.gradients: return gradSize(c);
+                case CopyExtra.shock: { size_t n = 1; version(complex_numbers) { n = 2; } return n; }
+                case CopyExtra.turbulence: { size_t n = 2; version(complex_numbers) { n = 4; } return n; }
+                }
+            }
+            void pack(FluidFVCell c, double[] buf, ref size_t i) {
+                final switch (what) {
+                case CopyExtra.gradients: packGrad(c, buf, i); break;
+                case CopyExtra.shock: put(buf, i, c.fs.S); break;
+                case CopyExtra.turbulence: put(buf, i, c.fs.mu_t); put(buf, i, c.fs.k_t); break;
+                }
+            }
+            void unpack(FluidFVCell c, const double[] buf, ref size_t i) {
+                final switch (what) {
+                case CopyExtra.gradients: unpackGrad(c, buf, i); break;
+                case CopyExtra.shock: c.fs.S = take(buf, i); break;
+                case CopyExtra.turbulence: c.fs.mu_t = take(buf, i); c.fs.k_t = take(buf, i); break;
+                }
+            }
+            bool isCopy(const Item it) { return it.copy && wanted(it); }
+            size_t count(const Item[] items) {
+                size_t n = 0;
+                foreach (it; items) if (isCopy(it)) eachCell(it, (FluidFVCell c) { n += perCell(c); });
+                return n;
+            }
+            immutable int tag = 4 + cast(int) what;
+            auto rq = new MPI_Request[](2 * peers.length);
+            auto rbufs = new double[][](peers.length), sbufs = new double[][](peers.length);
+            size_t nr = 0;
+            foreach (k, ref p; peers) {
+                immutable size_t n = count(p.recvFlow);
+                if (n == 0) continue;
+                rbufs[k] = new double[](n);
+                MPI_Irecv(rbufs[k].ptr, to!int(n), MPI_DOUBLE, p.rank, tag, amrComm, &rq[nr++]);
+            }
+            foreach (k, ref p; peers) {
+                immutable size_t n = count(p.sendFlow);
+                if (n == 0) continue;
+                sbufs[k] = new double[](n);
+                size_t i = 0;
+                foreach (it; p.sendFlow) if (isCopy(it)) eachCell(it, (FluidFVCell c) { pack(c, sbufs[k], i); });
+                MPI_Isend(sbufs[k].ptr, to!int(i), MPI_DOUBLE, p.rank, tag, amrComm, &rq[nr++]);
+            }
+            MPI_Waitall(to!int(nr), rq.ptr, MPI_STATUSES_IGNORE);
+            foreach (k, ref p; peers) {
+                if (rbufs[k] is null) continue;
+                size_t i = 0;
+                foreach (it; p.recvFlow) if (isCopy(it)) eachCell(it, (FluidFVCell c) { unpack(c, rbufs[k], i); });
+            }
+        }
+    }
+    foreach (blk; localFluidBlocks) {
+        foreach (bc; blk.bc) {
+            foreach (gce; bc.preReconAction) {
+                auto c = cast(GhostCellAmrCopy) gce;
+                if (c is null) continue;
+                final switch (what) {
+                case CopyExtra.gradients: c.copyGradients(); break;
+                case CopyExtra.shock: c.copyShock(); break;
+                case CopyExtra.turbulence: c.copyTurbulentTransprops(); break;
+                }
+            }
+        }
+    }
+}
+
+/// H15: viscous gradients into the ghost cells of same-level copies (end of exchange_ghost_cell_boundary_viscous_gradient_data).
+void amr_exchange_viscous_gradients() { exchangeCopyExtra(CopyExtra.gradients); }
+
+/// H16: shock detector values (end of exchange_ghost_cell_shock_data).
+void amr_exchange_shock_data() { exchangeCopyExtra(CopyExtra.shock); }
+
+/// H17: mu_t and k_t (end of exchange_ghost_cell_turbulent_viscosity).
+void amr_exchange_turbulent_transprops() { exchangeCopyExtra(CopyExtra.turbulence); }

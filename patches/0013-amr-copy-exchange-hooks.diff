@@ -1,0 +1,42 @@
+diff --git a/src/lmr/simcore_exchange.d b/src/lmr/simcore_exchange.d
+--- a/src/lmr/simcore_exchange.d
++++ b/src/lmr/simcore_exchange.d
+@@ -230,6 +230,12 @@
+             }
+         }
+     }
++    version(amr) {
++        // H17: the same-level copies of run blocks (src/lmr/amr/coarsefine.d) take mu_t and k_t
++        // as full-face copies do, from partners on other MPI ranks through the halo (halo.d).
++        import lmr.amr.halo : amr_exchange_turbulent_transprops;
++        amr_exchange_turbulent_transprops();
++    }
+ } // end exchange_ghost_cell_boundary_data()
+ 
+ 
+@@ -266,6 +272,12 @@
+             }
+         }
+     }
++    version(amr) {
++        // H16: the same-level copies of run blocks (src/lmr/amr/coarsefine.d) take the shock detector values
++        // as full-face copies do, from partners on other MPI ranks through the halo (halo.d).
++        import lmr.amr.halo : amr_exchange_shock_data;
++        amr_exchange_shock_data();
++    }
+ } // end exchange_ghost_cell_boundary_data()
+ 
+ void exchange_ghost_cell_boundary_convective_gradient_data(double t, int gtl, int ftl)
+@@ -342,6 +354,12 @@
+             }
+         }
+     }
++    version(amr) {
++        // H15: the same-level copies of run blocks (src/lmr/amr/coarsefine.d) take the viscous gradients
++        // as full-face copies do, from partners on other MPI ranks through the halo (halo.d).
++        import lmr.amr.halo : amr_exchange_viscous_gradients;
++        amr_exchange_viscous_gradients();
++    }
+ } // end exchange_ghost_cell_boundary_viscous_gradient_data()
+ 
+ void exchange_ghost_cell_solid_boundary_data()

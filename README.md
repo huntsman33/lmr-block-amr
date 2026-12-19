@@ -63,7 +63,7 @@ After Stage F: **run blocks** (`config.amr.run_block_size`). Small leaves refine
 precisely but cost more per cell-step (more ghost cells and faces per cell).
 Complete groups of same-level leaves now run as one larger block, with the same
 leaves and the same solution: on the Azure D8as_v4, 16–32% less time per
-cell-step on one rank, and up to 2× faster on four (Sedov).
+cell-step on one rank (21% in viscous runs), and up to 2× faster on four (Sedov).
 
 Stage A, offline steady adaptation: `lmr-amr adapt` runs between steady Newton–Krylov solves:
 1. converge on the base mesh;
@@ -114,7 +114,6 @@ Limitations:
 - Structured base blocks only.
 - Curved-boundary snapping is 2D only.
 - In-loop runs do not support solid blocks or moving grids.
-- Run blocks merge little in viscous runs (same-level faces must match whole there).
 
 These remain open.
 
@@ -144,6 +143,7 @@ These remain open.
   | `0010-amr-history-hooks` | `history.d`: a history point keeps one file while its cell changes with the mesh (H13); `timemarching.d`: no forced garbage collection after each history or loads write in in-loop runs (H14) |
   | `0011-faster-stepping` | not an AMR hook, and works without it: the explicit fixed-grid step skips a face average that structured blocks overwrite before use (reported as [gdtk issue 187](https://github.com/gdtk-uq/gdtk/issues/187)), and the makefile takes `OPT` and `MCPU` |
   | `0012-faster-ghost-copies` | not an AMR hook: a full-face copy between same-level blocks remembers whether its neighbour is on the same MPI rank (instead of searching the rank's block list in every exchange, which grows with the square of the number of blocks), and ghost cells encode their conserved quantities only for block marching. Identical results; an AMR cell-step about 10% cheaper on one rank (`EILMER_PATCH_AMR.md` §18) |
+  | `0013-amr-copy-exchange-hooks` | `simcore_exchange.d`: after the core exchanges viscous gradients, shock detector values and turbulent viscosity across block joins, the same-level copies of run blocks take them too (H15–H17), so viscous runs merge as fully as inviscid ones |
 
   For a faster `lmr`, add `OPT=-O3 MCPU=x86-64-v3` to the second command (any processor with AVX2). With `0011` this is 1.2–1.4× faster, with identical results (`EILMER_PATCH_AMR.md` §17).
 
@@ -242,14 +242,17 @@ with identical cells and cell-steps and the same validated results:
 | Forward step, 40 + 2 levels, 8×8 leaves in 16×16 | 2.28 → 1.85 (−19%) | 24.3 → 20.1 s |
 | Double Mach, 48 + 2 levels, 8×8 in 16×16 | 2.47 → 2.07 (−16%) | 44.3 → 36.3 s |
 | Sedov 3D, 32 + 1 level, 4³ in 8³ | 4.83 → 3.28 (−32%) | 93.1 → 46.4 s |
+| Flat plate (viscous), 24 + 2 levels, 8×8 in 16×16 | 4.49 → 3.57 (−21%) | 101.9 → 82.7 s |
+| Hakkinen (viscous), 32 + 2 levels, 8×8 in 16×16 | 4.77 → 3.76 (−21%) | |
 
 Inside a run block the coarse-fine prolongation and the regrid's transfer reach across
 former leaf edges, so their slopes there are second order; the results differ from
 unmerged runs at shocks only, by less than the measured errors.
 `LMR_AMR_LEAF_EDGE_SLOPES=1` restores the leaf-edge slopes, and merged runs then equal
-unmerged ones bit for bit (`tests/run-blocks`). Viscous runs merge only where every
-same-level face matches whole, since viscous gradients are not yet exchanged across
-`amr_copy` joins.
+unmerged ones bit for bit (`tests/run-blocks`) in inviscid runs. Viscous runs merge as
+fully: `amr_copy` joins take their partners' viscous gradients through hooks H15–H17
+(`patches/0013`). There they stay within 5e-4 of the range of unmerged runs, because
+the core treats a block's boundary faces apart from its interior ones.
 
 For a **steady** run, either adapt in the loop, with `steady_cycles` in
 `config.amr`, in one run:

@@ -615,7 +615,7 @@ public:
         }
         auto NF = new Forest(F); // same roots: shares the point hash
         NF.setLeaves(newLeaves);
-        auto NL = chooseRunBlocks(NF, mergeDepth, !GlobalConfig.viscous);
+        auto NL = chooseRunBlocks(NF, mergeDepth, true);
         immutable size_t n = NL.blocks.length;
         mark("run-blocks");
         // 3. Which current blocks survive as new blocks (the same box), and which current leaves as new leaves.
@@ -1106,7 +1106,7 @@ public:
     {
         if ("blocks" !in fj) return leafLayout(NF);
         try {
-            return layoutFromList(NF, fj["blocks"].array, !GlobalConfig.viscous);
+            return layoutFromList(NF, fj["blocks"].array, true);
         } catch (Exception e) {
             throw new Exception(where ~ ": " ~ e.msg);
         }

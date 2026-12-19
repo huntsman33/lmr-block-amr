@@ -56,6 +56,7 @@ The cost is refinement granularity, plus ghost-cell overhead, which grows as blo
 | H12 | `init.d`, `initLocalBlocks` (built in Stage C, `patches/0007`) | `amr_base_mpimap`: with in-loop AMR, a base-block `mpimap` that does not fit the number of MPI ranks is replaced by the package's own spread of the base blocks, so runs start and restart on any number of ranks. |
 | H13 | `history.d`, `writeHistoryCellsToFiles` (`patches/0010`) | `amr_history_filename`: a history point's file keeps the name of its base cell while the point moves from cell to cell. |
 | H14 | `timemarching.d`, after a history or loads write (`patches/0010`) | `amr_in_loop`: skip the core's full garbage collection there in in-loop runs. |
+| H15–H17 | `simcore_exchange.d`, ends of `exchange_ghost_cell_boundary_viscous_gradient_data`, `exchange_ghost_cell_shock_data` and `exchange_ghost_cell_turbulent_viscosity` (`patches/0013`) | `amr_exchange_viscous_gradients`, `amr_exchange_shock_data`, `amr_exchange_turbulent_transprops`: the same-level copies of run blocks (`amr_copy`) take their partners' viscous gradients, shock detector values and mu_t, k_t, as full-face copies do (through the halo under MPI). |
 | — | `makefile` (built in Stage B) | `WITH_AMR=1` adds `-version=amr` and the sources listed in `$(AMR_DIR)/amr_files.mk`. |
 
 - **Coarse-fine ghost cells and fluxes need H9.** The first plan was to append the package's own `GhostCellEffect` and `BoundaryFluxEffect` objects to the plain action lists of `BoundaryCondition`, with no hook. But the boundary conditions of a block are built from the runtime config as the block is constructed, and the effects a join needs are best named in that config (`lmr-amr` writes them, and later the regrid will). So the factories must know them. H9 is two five-line `version(amr)` blocks.
@@ -732,7 +733,7 @@ The rule above stays as an option, so this can be measured against it.
 
 **What changed from the plan:**
 - **The whole-face rule alone merged nothing.** Base blocks of the forward step near the step hold 2×1 leaves, which never form a complete group; a merged neighbour then sees two leaves across one face, splits, and the split spreads through the whole mesh. A same-level join for faces that do not match whole was therefore built at once: `amr_copy` (`coarsefine.d`). Each ghost cell, two layers deep, copies the flow state of the partner cell in its place, and its geometry once; under MPI the partners come through the halo like coarse-fine ones. Both sides compute the same face fluxes from the same data, so the join conserves without refluxing. Groups now split only where a face mixes kinds, sees two coarser blocks, or a finer block reaches beyond it; the split no longer spreads. On the forward step 89% of the leaves run in merged blocks.
-- **Viscous runs** do not use `amr_copy` yet (they merge only where same-level faces match whole): a full-face copy also copies viscous gradients into its ghost cells and marks them interior, which needs a core hook after the gradient exchange.
+- **Viscous runs** first used `amr_copy` only in inviscid runs (they merged only where same-level faces matched whole): a full-face copy also copies viscous gradients into its ghost cells and marks them interior, which needed core hooks after the later exchanges. They were added the same day (hooks H15–H17, below).
 - **Slopes inside run blocks.** The prolongation (tangential slopes) and the regrid's linear transfer stop at the edges of the block they read. Inside a run block they now reach across former leaf edges, which is better (the zero slopes at coarse block edges were an open issue, §10) but changes results at shocks. `LMR_AMR_LEAF_EDGE_SLOPES=1` (for tests) keeps the leaf-edge slopes.
 - **Hook H6** (patch 0006) reads blocks of different sizes; `lmr-amr vtk` and `snapshot` read run-block snapshots (`snapshot` cuts them back into leaves), as do `examples/lmrsnap.py` and the validation scripts. Snapshots list the run blocks in `amr-forest.json` (`blocks`); older snapshots read as one block per leaf. The regrid log has a fifth column, the cells.
 - **Exactness:** a leaf that existed before takes its cells exactly, U[0] included, from whatever block held it, by the same rule as without merging; others are transferred, as before.
@@ -755,4 +756,23 @@ The rule above stays as an option, so this can be measured against it.
 
 With run blocks an AMR cell-step on the forward step costs about 1.2× a uniform one in 32×32 blocks (1.51 µs, §18), against 1.43× before. In 3D the gain is largest, because a 4³ leaf has more ghost cells per cell than any 2D block.
 
-**Open:** viscous runs (the gradient hook); run blocks in offline `lmr-amr adapt` (it keeps one block per leaf); regrid cost of the grouping on large forests (it classifies every face of every merged block at each pass; small here).
+### Viscous runs: hooks H15–H17 (2026-12-19)
+
+**Change** (`patches/0013`, `halo.d`, `coarsefine.d`): the ghost cells of `amr_copy` joins are marked interior to the domain, as a full-face copy marks its own. Three hooks at the ends of the core's later ghost-cell exchanges (`simcore_exchange.d`) let them take their partners' viscous gradients (H15), shock detector values (H16) and mu_t, k_t (H17), through the halo under MPI (copy items only). Viscous runs now merge like inviscid ones: on the flat plate, 267 leaves run in 81 blocks.
+
+**Checks:**
+- **Fluxes at the joins.** A test switch, `LMR_AMR_CHECK_COPY_FLUX=1`, compares every flux on both sides of each same-level copy whose partner is on the same rank. With the hooks the worst mismatch is 2e-12 to 7e-12 of the flux (flat plate, forward step, subcycled, 4 ranks); with the gradient copies switched off it is 2.0. This is the real test of the hooks: they change the flat plate's solution by at most 2e-4 of the range, too little to see against the next point. The remaining 1e-12 is round-off in how each side assembles its face gradients: the core's own full-face copies differ by up to 3e-8 on near-zero flux components.
+- **Merged against one block per leaf** (flat plate, `LMR_AMR_LEAF_EDGE_SLOPES=1`): within 5.2e-4 of the range, not equal. The core treats a block's boundary faces apart from its interior faces when it works out viscous gradients (and transport properties at boundary faces), so a merged block's interior faces see slightly different gradients than the same faces between leaves.
+- **MPI:** the merged flat plate on 4 ranks equals shared memory bit for bit at every snapshot.
+- **Default setting:** 16 cases byte-identical to the previous build (`study/profile/compare.sh`, without the two Newton–Krylov cases), two on 4 ranks.
+- **`tests/run-blocks`** adds these cases and the flux check, and passes.
+- **Validation:** the flat plate (24 + 2 levels, 6 plate lengths) merged gives the same results as unmerged: wall shear 6.7764 Pa against 6.7759 (0.37% from the similarity solution, against 0.36%), heat flux 315.7 against 315.9 W/m², the same cells (17,664), steps and cell-steps (1.34e9). Hakkinen's interaction (32 + 2 levels, 12 flow lengths) likewise: separation at 37.72 mm and reattachment at 58.12 mm in both, skin friction ahead of the bubble −3.04% against −3.03% of the measurement, wall pressure 4.43% rms in both, and the same cell-steps (1.98e9); the final mesh differs by 3 leaves (29,248 cells against 29,440).
+
+**Speed** (Azure D8as_v4, `study/cellstep/vm-vis`; one rank: mean of two alternating rounds, which agreed within 4%; four ranks: one run):
+
+| Case | Cell-steps | 1 rank, µs per cell-step: leaves → run blocks | 4 ranks, wall time |
+|---|---|---|---|
+| Flat plate, 24 + 2, to 0.3 plate lengths, 8×8 → 16×16 | 5.9e7 | 4.49 → 3.57 (−21%) | 101.9 → 82.7 s (−19%) |
+| Hakkinen, 32 + 2, to half a flow length, 8×8 → 16×16 | 6.4e7 | 4.77 → 3.76 (−21%) | (3 base blocks: too few for 4 ranks) |
+
+**Open:** run blocks in offline `lmr-amr adapt` (it keeps one block per leaf); regrid cost of the grouping on large forests (it classifies every face of every merged block at each pass; small here).
