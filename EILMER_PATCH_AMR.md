@@ -556,7 +556,7 @@ Eight transient cases with known solutions, each run with in-loop AMR and on uni
 **What does not agree with its reference, on uniform meshes as well:**
 - Hakkinen's bubble: the flow separates 4–5 mm early, and refining makes the bubble longer. Cause not tested.
 - The EAST reservoir: 4% low in pressure and 3% in temperature against one-dimensional theory.
-- Lehr's sphere: not converged with the mesh. With 3 levels the shock is within 1.5% R (rms) of the photograph.
+- Lehr's sphere: not converged with the mesh. With 3 levels the shock is within 1.5% R (rms) of the photograph (1.6% merged, v0.1.0).
 - The flat plate's heat flux: not converged; its error halves with the cell size.
 - Steady Newton–Krylov stalls on the plate and the inlet with or without AMR, so these cases march in time.
 
@@ -774,5 +774,11 @@ With run blocks an AMR cell-step on the forward step costs about 1.2× a uniform
 |---|---|---|---|
 | Flat plate, 24 + 2, to 0.3 plate lengths, 8×8 → 16×16 | 5.9e7 | 4.49 → 3.57 (−21%) | 101.9 → 82.7 s (−19%) |
 | Hakkinen, 32 + 2, to half a flow length, 8×8 → 16×16 | 6.4e7 | 4.77 → 3.76 (−21%) | (3 base blocks: too few for 4 ranks) |
+
+### On by default (v0.1.0, 2026-12-20)
+
+`amr.lua` sets `run_block_size` to twice `block_size` in transient runs when it is not given; steady runs still default to one block per leaf (run blocks were never validated with Newton–Krylov), and `run_block_size = block_size` turns merging off. The examples' `*_RUNBS` variables and `tests/run-blocks` name the leaf size for their unmerged runs.
+
+**Revalidation** (laptop, the README's headline AMR runs, merged by default): the same validated results as the unmerged runs. Shock tunnel 16 + 3 and detonation 64 + 2 agree to every printed digit (p5 43.456 against 43.455); double Mach 48 + 2 and + 3 to every printed digit (L1 0.78% and 0.45% from uniform 384); EAST + 2 levels within 1.03% of uniform 4 in T_v (1.04% before) and + 3 levels 0.47% (0.44%), with the same shock speed and reservoir; scramjet inlet 16 + 2 and + 3 with the same ramp values, L1 (1.42% and 0.71% of p), p0, mass flow, cells and cell-steps (isolator pressure 0.301% against 0.298% from theory); Lehr's sphere 32 + 2 and + 3 within the run's own unsteadiness: standoff 0.2843 against 0.2865 R with 2 levels (spread over the averaging time 0.008 to 0.013 R; uniform 128 0.2868) and 0.2215 against 0.2228 R with 3, shock shape 1.59% against 1.54% R rms from the photograph, the same water fraction and peak temperature, cell-steps within 1%. The forward step, Sedov, the flat plate and Hakkinen were validated merged before (above).
 
 **Open:** run blocks in offline `lmr-amr adapt` (it keeps one block per leaf); regrid cost of the grouping on large forests (it classifies every face of every merged block at each pass; small here).

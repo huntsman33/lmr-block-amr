@@ -9,7 +9,8 @@
 --       max_level = 2,             -- levels above the base blocks
 --       block_size = {16, 16},     -- cells per leaf; each base block must hold a whole number of leaves
 --       run_block_size = {32, 32}, -- optional: run complete groups of same-level leaves as one block of up
---                                  -- to this size (block_size times a power of two; default: block_size)
+--                                  -- to this size (block_size times a power of two; default: twice
+--                                  -- block_size in transient runs; block_size, no merging, in steady ones)
 --       sensor = "pressure_jump",  -- or "density_jump"
 --       f_refine = 0.1,            -- refine a block if any cell's sensor exceeds this
 --       f_coarsen = 0.05,          -- coarsen a family if every cell's sensor is below this
@@ -38,7 +39,8 @@ amr.defaults = {
    mode = "block",
    max_level = 2,
    block_size = {16, 16, 16},
-   run_block_size = {},    -- cells per run block (block_size times a power of two); empty: block_size, no merging
+   run_block_size = {},    -- cells per run block (block_size times a power of two); empty: twice block_size in
+                           -- transient runs, block_size (no merging) in steady ones
    sensor = "pressure_jump",
    f_refine = 0.1,
    f_coarsen = 0.05,
@@ -101,6 +103,13 @@ function amr.check(s)
       end
    end
    local rbs = s.run_block_size
+   if #rbs == 0 and config.solver_mode ~= "steady" then
+      -- Transient runs merge by default: complete groups of 2^d same-level leaves run as one block
+      -- (EILMER_PATCH_AMR.md section 19). run_block_size = block_size turns merging off.
+      rbs = {}
+      for d = 1, dims do rbs[d] = 2 * (bs[d] or bs[#bs]) end
+      s.run_block_size = rbs
+   end
    if #rbs > 0 then
       local m
       for d = 1, dims do

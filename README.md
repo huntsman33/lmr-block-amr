@@ -61,9 +61,10 @@ only with a fast neighbour search on the host, which the forest now has. `lmr` i
 
 After Stage F: **run blocks** (`config.amr.run_block_size`). Small leaves refine
 precisely but cost more per cell-step (more ghost cells and faces per cell).
-Complete groups of same-level leaves now run as one larger block, with the same
-leaves and the same solution: on the Azure D8as_v4, 16–32% less time per
-cell-step on one rank (21% in viscous runs), and up to 2× faster on four (Sedov).
+Complete groups of same-level leaves now run as one larger block (the default in
+transient runs since v0.1.0), with the same leaves and the same validated results:
+on the Azure D8as_v4, 16–32% less time per cell-step on one rank (21% in viscous
+runs), and up to 2× faster on four (Sedov).
 
 Stage A, offline steady adaptation: `lmr-amr adapt` runs between steady Newton–Krylov solves:
 1. converge on the base mesh;
@@ -105,7 +106,7 @@ Validation: [examples/](examples/), with theory comparisons and cost tables.
 | Laminar flat plate, Mach 2.9, viscous | Base 24 + 2 levels matches uniform 96 (wall shear within 0.4% of the similarity solution, uniform 0.7%), with 2.3× fewer cell-steps and 1.6× less wall time; the heat flux is not converged on either; see [examples/flat-plate](examples/flat-plate/README.md) |
 | Shock / laminar boundary-layer interaction, Mach 2 | Base 32 + 2 levels matches uniform 128 (separation within 0.01 mm) but costs nearly as much (1.4× fewer cell-steps, 1.1× less wall time). On every mesh that resolves the layer the bubble is longer than Hakkinen's measured one: separation is 4–5 mm early; see [examples/hakkinen-swbli](examples/hakkinen-swbli/README.md) |
 | EAST shock-tunnel nozzle, two-temperature nitrogen | Vibrational temperatures within 0.026 of the reservoir temperature (rms) of Sharma's measurements with base + 2 levels, as on the uniform mesh 4× finer than the base, with 2.9× fewer cell-steps and 2.5× less wall time; the reservoir pressure is 4% below one-dimensional theory on every mesh; see [examples/east-nozzle](examples/east-nozzle/README.md) |
-| Lehr's sphere, Mach 3.55 in hydrogen–oxygen | Base 32 + 2 levels matches uniform 128 with 1.7× fewer cell-steps and 1.3× less wall time, but both put the bow shock too far out; 3 levels put it within 1.5% of the nose radius (rms) of Lehr's photograph. Not converged with the mesh; see [examples/lehr-sphere](examples/lehr-sphere/README.md) |
+| Lehr's sphere, Mach 3.55 in hydrogen–oxygen | Base 32 + 2 levels matches uniform 128 with 1.7× fewer cell-steps and 1.3× less wall time, but both put the bow shock too far out; 3 levels put it within 1.6% of the nose radius (rms) of Lehr's photograph. Not converged with the mesh; see [examples/lehr-sphere](examples/lehr-sphere/README.md) |
 
 Limitations:
 - Under MPI, coarse-fine joins need a steady (Newton–Krylov) run or a transient
@@ -226,11 +227,12 @@ finest level.
 leaves as one block: with `block_size={8, 8}`, `run_block_size={16, 16}` runs each
 aligned 2×2 group of leaves of one level and base block as a 16×16 block (`{32, 32}`
 also allows 4×4 groups). Refinement still works on the leaves, so the cells and
-cell-steps do not change; only the cost per cell-step does. The default is
-`block_size`, which merges nothing.
+cell-steps do not change; only the cost per cell-step does. Transient runs merge
+by default, into blocks of twice `block_size`; steady runs do not. Setting
+`run_block_size` to `block_size` turns merging off.
 
 ```lua
-config.amr = {enabled=true, max_level=2, block_size={8, 8}, run_block_size={16, 16}}
+config.amr = {enabled=true, max_level=2, block_size={8, 8}, run_block_size={8, 8}}  -- one block per leaf
 ```
 
 Same-level faces that do not match whole (a run block next to two leaves) are joined

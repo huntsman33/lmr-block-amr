@@ -57,7 +57,8 @@ config.amr = {
    mode = "block",
    max_level = tonumber(os.getenv("DMR_LEVELS") or "3"),
    block_size = {8, 8},
-   -- DMR_RUNBS=n runs complete groups of same-level leaves as blocks of up to n cells a side (§19).
+   -- DMR_RUNBS=n runs complete groups of same-level leaves as blocks of up to n cells a side (§19;
+   -- default twice the leaf size in transient runs; the leaf size turns merging off).
    run_block_size = os.getenv("DMR_RUNBS") and {tonumber(os.getenv("DMR_RUNBS")), tonumber(os.getenv("DMR_RUNBS"))} or {},
    sensor = os.getenv("DMR_SENSOR") or "density_jump",
    f_refine = tonumber(os.getenv("DMR_FREFINE") or "0.05"),

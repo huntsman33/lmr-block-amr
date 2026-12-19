@@ -53,16 +53,16 @@ plate() { # plate <name> <ranks or ""> <run block size or "">
 }
 
 export LMR_AMR_LEAF_EDGE_SLOPES=1 LMR_AMR_CHECK_COPY_FLUX=1
-step step-leaves "" ""
+step step-leaves "" 8
 step step-merged "" 16
 step step-merged-np4 4 16
-step step-sub-leaves "" "" STEP_SUBCYCLE=1
+step step-sub-leaves "" 8 STEP_SUBCYCLE=1
 step step-sub-merged "" 16 STEP_SUBCYCLE=1
 rm -rf "$STUDY/step-restart"; cp -r "$STUDY/step-merged" "$STUDY/step-restart"
 ( cd "$STUDY/step-restart" && lmr run --snapshot-start=2 > run.log 2>&1 )
-sedov sedov-leaves "" ""
+sedov sedov-leaves "" 4
 sedov sedov-merged-np4 4 8
-plate plate-leaves "" ""
+plate plate-leaves "" 8
 plate plate-merged "" 16
 plate plate-merged-np4 4 16
 unset LMR_AMR_LEAF_EDGE_SLOPES

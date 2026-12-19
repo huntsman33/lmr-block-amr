@@ -55,7 +55,8 @@ config.amr = {
    mode = "block",
    max_level = tonumber(os.getenv("SEDOV_LEVELS") or "2"),
    block_size = {bs, bs, bs},
-   -- SEDOV_RUNBS=n runs complete groups of same-level leaves as blocks of up to n cells a side (§19).
+   -- SEDOV_RUNBS=n runs complete groups of same-level leaves as blocks of up to n cells a side (§19;
+   -- default twice the leaf size in transient runs; the leaf size turns merging off).
    run_block_size = os.getenv("SEDOV_RUNBS") and {tonumber(os.getenv("SEDOV_RUNBS")), tonumber(os.getenv("SEDOV_RUNBS")), tonumber(os.getenv("SEDOV_RUNBS"))} or {},
    sensor = "pressure_jump",
    f_refine = tonumber(os.getenv("SEDOV_FREFINE") or "0.1"),

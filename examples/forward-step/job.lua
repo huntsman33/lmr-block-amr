@@ -50,7 +50,8 @@ config.amr = {
    mode = "block",
    max_level = tonumber(os.getenv("STEP_LEVELS") or "2"),
    block_size = {8, 8},
-   -- STEP_RUNBS=n runs complete groups of same-level leaves as blocks of up to n cells a side (§19).
+   -- STEP_RUNBS=n runs complete groups of same-level leaves as blocks of up to n cells a side (§19;
+   -- default twice the leaf size in transient runs; the leaf size turns merging off).
    run_block_size = os.getenv("STEP_RUNBS") and {tonumber(os.getenv("STEP_RUNBS")), tonumber(os.getenv("STEP_RUNBS"))} or {},
    sensor = "pressure_jump",
    f_refine = tonumber(os.getenv("STEP_FREFINE") or "0.1"),

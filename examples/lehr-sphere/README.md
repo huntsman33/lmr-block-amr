@@ -42,3 +42,10 @@ radius; the photograph's own upper and lower halves differ by 0.94%.
   (`LEHR_DELAY=10`, 1 and 2 levels), the gas never lights within the run, and the shock stays at its frozen position.
 - **Uniform 32 gave no result:** its shock reached the outer boundary, which then stood 0.5 nose radii ahead of the body. It was moved to
   0.75 for the runs above, and uniform 32 was not repeated. The shocks at 0.69 are close to the new boundary too.
+
+## Run blocks (v0.1.0, 2026-12-20)
+
+Transient runs now merge complete groups of same-level leaves into 16×16 run blocks by default (`EILMER_PATCH_AMR.md` §19).
+On this case the results stay within the run's own unsteadiness: with 2 levels the standoff is 0.284 R (0.287 before; it varies by
+0.008 to 0.013 R over the averaging time), and with 3 levels 0.222 R with the shock 1.6% of the nose radius rms from the photograph
+(1.5% before), with the same cell-steps to within 1%.
