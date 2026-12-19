@@ -8,11 +8,45 @@ leaves tile the domain, so every leaf is an ordinary `SFluidBlock`.
 
 The package is meant to stay as self-contained as possible, touching the lmr
 core only through a few essential hooks. The design is in
-[EILMER_PATCH_AMR.md](EILMER_PATCH_AMR.md); §9–§15 give the status of each stage.
+[EILMER_PATCH_AMR.md](EILMER_PATCH_AMR.md); §9–§19 give the status of each stage.
 [EILMER_AMR_PLAN.md](EILMER_AMR_PLAN.md) holds the requirements, taken from an
 OpenFOAM AMR study, and an earlier cell-based design.
 
-## Status: Stages A–E done
+![Double Mach reflection with block AMR](docs/img/double-mach-amr.png)
+
+*Double Mach reflection (Mach 10 shock on a 30° wedge) at t = 0.20: base 48 cells per L + 3 levels of 8 × 8-cell leaves. Triple-point angle 9.79° (validate.py). 106,752 cells at the end; 2.41e+08 cell-steps. Commit v0.1.0.*
+
+## What AMR saves
+
+Each validated case against a uniform mesh of its finest cells, both giving the same validated
+results (each example's `validate.py`): whole runs on 4 MPI ranks of an Azure D8as_v4, tag v0.1.0
+(runs: `docs/figures/fig3-runs.sh`; figure and table: `docs/figures/savings.py`).
+
+![AMR savings against uniform meshes](docs/img/savings.png)
+
+| Case | Uniform reference | Cell-steps, AMR | Fewer cell-steps | Wall time, AMR / uniform | Less wall time |
+|---|---|---|---|---|---|
+| Sedov blast (3D), 32 + 2 | uniform 128 | 1.5e+08 | 16.5× | 230 / 2351 s | 10.2× |
+| Sedov blast (3D), 32 + 1 | uniform 64 | 3.7e+07 | 4.8× | 54 / 182 s | 3.4× |
+| Shock tunnel, 16 + 3 | uniform 128 | 1.7e+08 | 8.1× | 143 / 849 s | 5.9× |
+| Double Mach, 48 + 3 | uniform 384 | 2.4e+08 | 6.5× | 207 / 932 s | 4.5× |
+| Double Mach, 48 + 2 | uniform 192 | 5.3e+07 | 3.8× | 48 / 122 s | 2.5× |
+| Detonation, 64 + 2 | uniform 256 | 1.5e+08 | 3.0× | 132 / 303 s | 2.3× |
+| EAST nozzle (2T), base + 2 | uniform 4 | 1.3e+08 | 2.9× | 276 / 701 s | 2.5× |
+| Scramjet inlet, 16 + 3 | uniform 128 | 9.2e+08 | 2.5× | 689 / 1332 s | 1.9× |
+| Lehr's sphere (H2–O2), 32 + 2 | uniform 128 | 3.3e+08 | 1.7× | 2011 / 4103 s | 2.0× |
+| Forward step, 40 + 2 | uniform 160 | 1.9e+08 | 1.8× | 148 / 206 s | 1.4× |
+| Flat plate (viscous), 24 + 1 | uniform 48 | 2.3e+08 | 1.4× | 152 / 207 s | 1.4× |
+| Hakkinen SWBLI (viscous), 32 + 1 | uniform 64 | 2.9e+08 | 1.1× | 214 / 203 s | 0.95× (slower) |
+
+AMR saves wall time wherever it saves well over 1.3× in cell-steps: on these ranks an AMR cell-step
+costs a median of about 1.3× a uniform one (1.2× on one rank). Where the features fill much of the
+domain it gains little, and Hakkinen's interaction with one level is 5% slower than uniform. Lehr's
+sphere saves more wall time than cell-steps: its uniform run is slower per cell-step here (probably the
+burning region's work spread unevenly over the ranks; not investigated). The viscous uniform meshes
+are split into 16-cell blocks, which balance over 4 ranks (their 32-cell splits did not).
+
+## Status: Stages A–F done
 
 Stage B, all inside `lmr` built with `WITH_AMR=1` (see Requirements):
 1. **Conservative coarse-fine joins:** prolongation into fine ghost cells,
