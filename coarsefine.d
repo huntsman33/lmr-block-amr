@@ -55,7 +55,7 @@ import lmr.fvinterface;
 import lmr.globalconfig;
 import lmr.globaldata;
 import lmr.sfluidblock;
-import lmr.amr.halo : amrPartnerBlock;
+import lmr.amr.halo : amrPartnerBlock, amrBlockIsLocal;
 import core.atomic : atomicOp;
 import core.time : MonoTime;
 
@@ -657,8 +657,9 @@ private:
  * cell in its place, as a full-face copy does, from whichever partner block lies across that part of
  * the face. Its geometry is copied once (prepare, before the stencils are worked out). Both sides
  * then compute the same face fluxes from the same data, so the join conserves without refluxing.
- * Unlike a full-face copy, the ghost cells are not marked interior: viscous gradients are not
- * exchanged here, so run blocks use this join in inviscid runs only (blocks.d).
+ * As with a full-face copy, the ghost cells are marked interior to the domain, and the core's later
+ * exchanges reach them through hooks H15-H17 (halo.d): viscous gradients (so the viscous fluxes at
+ * the face are two-sided and the same on both sides), shock detector values, and mu_t and k_t.
  */
 class GhostCellAmrCopy : GhostCellEffect {
 public:
@@ -709,9 +710,52 @@ public:
         foreach (i, g; ghosts) g.fs.copy_values_from(*(sources[i].fs));
     }
 
+    /// H15: the partner cells' viscous gradients, as exchange_viscous_gradient_phase2 gives a full-face copy.
+    void copyGradients()
+    {
+        if (!ready) build();
+        foreach (i, g; ghosts) g.grad.copy_values_from(*(sources[i].grad));
+    }
+
+    /// H16: the partner cells' shock detector values.
+    void copyShock()
+    {
+        if (!ready) build();
+        foreach (i, g; ghosts) g.fs.S = sources[i].fs.S;
+    }
+
+    /// H17: the partner cells' turbulent viscosity and conductivity.
+    void copyTurbulentTransprops()
+    {
+        if (!ready) build();
+        foreach (i, g; ghosts) { g.fs.mu_t = sources[i].fs.mu_t; g.fs.k_t = sources[i].fs.k_t; }
+    }
+
+    /// The partner cells behind the ghost cells (for the halo, which fills remote ones).
+    const(FluidFVCell)[] partnerCells() { if (!ready) build(); return sources; }
+
+    /// Test switch LMR_AMR_CHECK_COPY_FLUX=1 (halo.d): the largest difference, relative to the larger
+    /// value, between a flux of this join's faces and the same flux of the partner face in its place.
+    /// Both sides compute it from the same data, so it is zero up to round-off. Partners on other MPI
+    /// ranks are skipped (their proxies compute no fluxes); that rank checks the same pair.
+    double fluxMismatch()
+    {
+        if (!ready) build();
+        double worst = 0.0;
+        foreach (pr; pairs) {
+            foreach (q; 0 .. pr[0].F.length) {
+                immutable double a = pr[0].F[q].re, b = pr[1].F[q].re;
+                immutable double scale = fmax(fabs(a), fabs(b));
+                if (scale > 0.0) worst = fmax(worst, fabs(a - b) / scale);
+            }
+        }
+        return worst;
+    }
+
 private:
     bool ready;
     FluidFVCell[] ghosts, sources;
+    FVInterface[2][] pairs; // each face of this join and the partner face in its place, if that is on this rank
 
     void build()
     {
@@ -735,10 +779,12 @@ private:
                 throw new Error(format("AmrCopy: block %d face %s has no matching face on blocks %s.",
                                        blk.id, face_name[which_boundary], otherIds));
             }
+            if (amrBlockIsLocal(pblk[j].id)) pairs ~= [ff, pfaces[j]];
             auto g = ghostsOf(which_boundary, ff);
             foreach (layer; 0 .. 2) {
                 auto src = cellBehind(pblk[j], pbnd[j], pfaces[j], layer);
                 g[layer].copy_values_from(src, CopyDataOption.grid);
+                g[layer].is_interior_to_domain = true; // as a full-face copy marks its ghost cells
                 ghosts ~= g[layer];
                 sources ~= src;
             }

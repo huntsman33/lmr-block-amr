@@ -144,6 +144,7 @@ These remain open.
   | `0010-amr-history-hooks` | `history.d`: a history point keeps one file while its cell changes with the mesh (H13); `timemarching.d`: no forced garbage collection after each history or loads write in in-loop runs (H14) |
   | `0011-faster-stepping` | not an AMR hook, and works without it: the explicit fixed-grid step skips a face average that structured blocks overwrite before use (reported as [gdtk issue 187](https://github.com/gdtk-uq/gdtk/issues/187)), and the makefile takes `OPT` and `MCPU` |
   | `0012-faster-ghost-copies` | not an AMR hook: a full-face copy between same-level blocks remembers whether its neighbour is on the same MPI rank (instead of searching the rank's block list in every exchange, which grows with the square of the number of blocks), and ghost cells encode their conserved quantities only for block marching. Identical results; an AMR cell-step about 10% cheaper on one rank (`EILMER_PATCH_AMR.md` §18) |
+  | `0013-amr-copy-exchange-hooks` | `simcore_exchange.d`: after the core exchanges viscous gradients, shock detector values and turbulent viscosity across block joins, the same-level copies of run blocks take them too (H15–H17), so viscous runs merge as fully as inviscid ones |
 
   For a faster `lmr`, add `OPT=-O3 MCPU=x86-64-v3` to the second command (any processor with AVX2). With `0011` this is 1.2–1.4× faster, with identical results (`EILMER_PATCH_AMR.md` §17).
 
