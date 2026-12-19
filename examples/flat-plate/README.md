@@ -39,3 +39,10 @@ At x = 0.28 m; similarity solution: τ_w = 6.751 Pa, q_w = 123.9 W/m² into the 
 
 Wall values are read between the first two cells, not between the wall and the first cell, where `lmr` leaves a small slip on
 coarse meshes (see `flat_wall` in `../lmrsnap.py`).
+
+## Run blocks (2026-12-19)
+
+`PLATE_RUNBS=16 ./run-study.sh amr 2 -tr-rb16` runs complete groups of same-level 8×8 leaves as 16×16 blocks
+(`EILMER_PATCH_AMR.md` §19). The results are those of the table above: τ_w 6.7764 Pa (0.37%), q_w 315.7 W/m²,
+the same cells and cell-steps. On the Azure D8as_v4 a cell-step costs 21% less on one rank, and the run to 0.3 plate
+lengths takes 19% less wall time on four.
