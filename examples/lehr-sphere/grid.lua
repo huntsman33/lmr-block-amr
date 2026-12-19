@@ -18,7 +18,10 @@ local s = CoonsPatch:new{north=Line:new{p0=d[4], p1=c}, east=Arc:new{p0=b, p1=c,
 local g = StructuredGrid:new{psurface=s, niv=N+1, njv=2*N+1}
 local tags = {west="inflow", north="outflow"}
 if split then
-   registerFluidGridArray{grid=g, nib=math.max(1, N // 32), njb=math.max(1, N // 16), fsTag="initial", bcTags=tags}
+   -- LEHR_NJB overrides the number of blocks along the body (e.g. 4 for a 32-cell base on 4 MPI ranks).
+   local njb = tonumber(os.getenv("LEHR_NJB") or "0")
+   if njb < 1 then njb = math.max(1, N // 16) end
+   registerFluidGridArray{grid=g, nib=math.max(1, N // 32), njb=njb, fsTag="initial", bcTags=tags}
 else
    registerFluidGrid{grid=g, fsTag="initial", bcTags=tags}
 end

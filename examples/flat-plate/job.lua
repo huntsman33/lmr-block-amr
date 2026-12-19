@@ -34,7 +34,8 @@ config.amr = {
    mode = "block",
    max_level = tonumber(os.getenv("PLATE_LEVELS") or "2"),
    block_size = {8, 8},
-   -- PLATE_RUNBS=n runs complete groups of same-level leaves as blocks of up to n cells a side (§19).
+   -- PLATE_RUNBS=n runs complete groups of same-level leaves as blocks of up to n cells a side (§19;
+   -- default twice the leaf size in transient runs; the leaf size turns merging off).
    run_block_size = os.getenv("PLATE_RUNBS") and {tonumber(os.getenv("PLATE_RUNBS")), tonumber(os.getenv("PLATE_RUNBS"))} or {},
    sensor = os.getenv("PLATE_SENSOR") or "velocity_jump",
    f_refine = tonumber(os.getenv("PLATE_FREFINE") or "0.02"),
