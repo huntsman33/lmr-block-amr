@@ -628,6 +628,8 @@ On gdtk's `master` without the AMR (16459d48), the same change gives byte-identi
 
 Wall times quoted elsewhere in this document and in the examples are from before this change.
 
+**Upstream since 2026-12-20:** gdtk 9f4ce29 skips the same average, also when the shock detector runs and in the other explicit updates, so on gdtk `master` `patches/0011` keeps only the makefile switches (§20).
+
 **Where the rest goes:** flux and reconstruction are 40–50% of a step; ghost cells, exchange and boundaries 5% on 32² blocks and 25% on 4³ leaves; coarse-fine joins 1–2%. On one core `lmr` costs the same per cell in cache and out of it, so memory bandwidth is not the first limit.
 
 ## 18. Cheaper ghost cells for small blocks (2026-12-18)
@@ -782,3 +784,33 @@ With run blocks an AMR cell-step on the forward step costs about 1.2× a uniform
 **Revalidation** (laptop, the README's headline AMR runs, merged by default): the same validated results as the unmerged runs. Shock tunnel 16 + 3 and detonation 64 + 2 agree to every printed digit (p5 43.456 against 43.455); double Mach 48 + 2 and + 3 to every printed digit (L1 0.78% and 0.45% from uniform 384); EAST + 2 levels within 1.03% of uniform 4 in T_v (1.04% before) and + 3 levels 0.47% (0.44%), with the same shock speed and reservoir; scramjet inlet 16 + 2 and + 3 with the same ramp values, L1 (1.42% and 0.71% of p), p0, mass flow, cells and cell-steps (isolator pressure 0.301% against 0.298% from theory); Lehr's sphere 32 + 2 and + 3 within the run's own unsteadiness: standoff 0.2843 against 0.2865 R with 2 levels (spread over the averaging time 0.008 to 0.013 R; uniform 128 0.2868) and 0.2215 against 0.2228 R with 3, shock shape 1.59% against 1.54% R rms from the photograph, the same water fraction and peak temperature, cell-steps within 1%. The forward step, Sedov, the flat plate and Hakkinen were validated merged before (above).
 
 **Open:** run blocks in offline `lmr-amr adapt` (it keeps one block per leaf); regrid cost of the grouping on large forests (it classifies every face of every merged block at each pass; small here).
+
+## 20. Patches on gdtk master (2026-12-23)
+
+The patches now apply to gdtk `master` at 65ea885b, 54 commits after e8d014b5. Tag v0.1.0 keeps the old versions.
+
+**What changed:**
+- `0002`: the makefile gained a `SCALAR_SHOCK_FUNCTION` block where the AMR switch goes; both are kept.
+- `0011`: only `OPT` and `MCPU` are left. gdtk 9f4ce29 now skips the face average itself.
+- The others add and remove the same lines as before, at new line numbers.
+- The multi-temperature reactor fix that the local builds carried is no longer needed: gdtk f2d979c fixes it.
+
+**Upstream changes that touch the AMR:**
+- Newton–Krylov now runs on several threads (d4eb4765). Before, it always ran on one.
+- The settings file of Newton–Krylov changed (`cfl_schedule` moved into the phases), so an older `lmr` can't run a simulation prepared by this one.
+- One-snapshot commands now refuse two snapshots, or `--snapshot` with `--final` (e161667a). The examples ask for one snapshot only.
+
+**Checks** (laptop, against the build on e8d014b5, `study/rebase`):
+- **Byte-identical snapshots and loads in 16 short cases:**
+  - inviscid, viscous and reacting H2–O2 flow;
+  - a shock detector, frozen partway, and first and third order;
+  - subcycling and 3D Sedov;
+  - 4 MPI ranks (forward step, Sedov).
+- **To round-off (1e-11 of each variable's range):**
+  - EAST (two-temperature), where gdtk's reactor fix replaces the local one;
+  - the steady wedge with one adaptation cycle, and the steady flat plate. Newton–Krylov's CFL control and line search changed upstream, so the wedge takes 131 steps instead of 132.
+- **Threads:** the steady wedge with AMR on 20 threads and on one gives the same files, byte for byte.
+- **Tests:** the unit tests and the run tests (`tests/`: snapping, history and loads, base blocks of one leaf, run blocks) pass.
+- **Speed:** wall times are the same within the laptop's noise.
+
+**Not yet redone:** the full validation studies of the examples, and timings on the VM. EAST still caps `dt_max`: its results were made with the cap, and gdtk since f2d979c no longer needs it.

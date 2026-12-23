@@ -1,8 +1,8 @@
 diff --git a/src/lmr/newtonkrylovsolver.d b/src/lmr/newtonkrylovsolver.d
-index 70b50fc1..a7165b25 100644
+index 67b7419a..11912f91 100644
 --- a/src/lmr/newtonkrylovsolver.d
 +++ b/src/lmr/newtonkrylovsolver.d
-@@ -735,7 +735,14 @@ void initNewtonKrylovSimulation(int snapshotStart, int maxCPUs, int threadsPerMP
+@@ -734,7 +734,14 @@ void initNewtonKrylovSimulation(int snapshotStart, int maxCPUs, int threadsPerMP
      initFluidBlocksMemoryAllocation();
      initFluidBlocksGlobalCellIDStarts();
      initFluidBlocksZones();
@@ -18,7 +18,7 @@ index 70b50fc1..a7165b25 100644
  
      version(mpi_parallel) { MPI_Barrier(MPI_COMM_WORLD); }
  
-@@ -766,6 +773,11 @@ void initNewtonKrylovSimulation(int snapshotStart, int maxCPUs, int threadsPerMP
+@@ -765,6 +772,11 @@ void initNewtonKrylovSimulation(int snapshotStart, int maxCPUs, int threadsPerMP
      }
  
      orderBlocksBySize();
@@ -30,7 +30,7 @@ index 70b50fc1..a7165b25 100644
      initMasterLuaState();
      initCornerCoordinates();
      if (cfg.turb_model.needs_dwall) initWallDistances();
-@@ -1276,6 +1288,39 @@ void performNewtonKrylovUpdates(int snapshotStart, double startCFL, int maxCPUs,
+@@ -1287,6 +1299,39 @@ void performNewtonKrylovUpdates(int snapshotStart, double startCFL, int maxCPUs,
              }
          }
  
@@ -70,7 +70,7 @@ index 70b50fc1..a7165b25 100644
          // 0b. Compute the CFL for this step
          if (step > startStep) { // because starting step is taken care of specially BEFORE this loop
  	        if (numberBadSteps == 0) {
-@@ -1494,6 +1539,17 @@ void performNewtonKrylovUpdates(int snapshotStart, double startCFL, int maxCPUs,
+@@ -1507,6 +1552,17 @@ void performNewtonKrylovUpdates(int snapshotStart, double startCFL, int maxCPUs,
                  }
              }
          }
@@ -88,7 +88,7 @@ index 70b50fc1..a7165b25 100644
          /*---
           * 2c. Reporting (to files and screen)
           *---
-@@ -3614,6 +3670,12 @@ void evalResidualWorker(int ftl)
+@@ -3652,6 +3708,12 @@ void evalResidualWorker(int ftl)
          routineWallTimeTicks[WallTimeIndex.viscousFlux] += elapsedTicks(viscousFluxWallTimeStart);
      }
  
@@ -101,7 +101,7 @@ index 70b50fc1..a7165b25 100644
      auto sourceTermsWallTimeStart = MonoTime.currTime().ticks;
      foreach (blk; parallel(localFluidBlocks,1)) {
          if (blk.myConfig.conductivity_model) { blk.evaluate_electrical_conductivity(); }
-@@ -4357,8 +4419,14 @@ void writeSnapshot(int step, double dt, double cfl, int currentPhase, int stepsI
+@@ -4433,8 +4495,14 @@ void writeSnapshot(int step, double dt, double cfl, int currentPhase, int stepsI
  	snapshots[$-1].residuals = currentResiduals.dup;
      }
      else {
@@ -117,7 +117,7 @@ index 70b50fc1..a7165b25 100644
              foreach (blk; localFluidBlocks) {
                  auto fromName = fluidFilename(iSnap, blk.id);
                  auto toName = fluidFilename(iSnap-1, blk.id);
-@@ -4411,6 +4479,11 @@ void writeSnapshot(int step, double dt, double cfl, int currentPhase, int stepsI
+@@ -4487,6 +4555,11 @@ void writeSnapshot(int step, double dt, double cfl, int currentPhase, int stepsI
  	snapshots[$-1].residuals = currentResiduals.dup;
      }
  

@@ -1,9 +1,9 @@
 diff --git a/src/lmr/makefile b/src/lmr/makefile
-index 8707a0f0..bcc61b80 100644
+index 68933a3b..339f7c8b 100644
 --- a/src/lmr/makefile
 +++ b/src/lmr/makefile
-@@ -294,6 +294,15 @@ ifeq ($(TURBULENCE),1)
-     DFLAGS += $(DVERSION)turbulence
+@@ -309,6 +309,15 @@ ifeq ($(SCALAR_SHOCK_FUNCTION),1)
+     DFLAGS += $(DVERSION)shock_fn_for_turb
  endif
  
 +# Block-structured AMR (src/lmr/amr): make WITH_AMR=1 [AMR_DIR=/path/to/amr]
@@ -17,8 +17,8 @@ index 8707a0f0..bcc61b80 100644
 +
  default: $(PROGRAMS) $(SUB_PROGRAMS)
  
- # The pipe symbol (|) separates normal prerequisites from order-only ones.
-@@ -372,6 +381,7 @@ buildinfo.json:
+ # Optional requirements for installation
+@@ -391,6 +400,7 @@ buildinfo.json:
  	@printf '%b' '$(subst ${nl},\n,${buildinfo})' > $@
  
  LMR_SRC_DEPS := \

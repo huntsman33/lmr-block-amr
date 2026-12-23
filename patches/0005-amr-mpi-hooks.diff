@@ -15,10 +15,10 @@ index 23af4597..7dd5022a 100644
  
  void exchange_ghost_cell_turbulent_viscosity()
 diff --git a/src/lmr/simcore_gasdynamic_step.d b/src/lmr/simcore_gasdynamic_step.d
-index b696b683..fde56517 100644
+index 75702d60..f271c538 100644
 --- a/src/lmr/simcore_gasdynamic_step.d
 +++ b/src/lmr/simcore_gasdynamic_step.d
-@@ -1068,6 +1068,12 @@ void gasdynamic_explicit_increment_with_fixed_grid()
+@@ -1090,6 +1090,12 @@ void gasdynamic_explicit_increment_with_fixed_grid()
                  }
              } // end if viscous
              //

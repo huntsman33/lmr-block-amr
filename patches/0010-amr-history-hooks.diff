@@ -1,5 +1,5 @@
 diff --git a/src/lmr/history.d b/src/lmr/history.d
-index 0a8e22d..cb41e4f 100644
+index 0a8e22da..cb41e4fd 100644
 --- a/src/lmr/history.d
 +++ b/src/lmr/history.d
 @@ -94,6 +94,12 @@ void writeHistoryCellsToFiles(double sim_time)
@@ -16,7 +16,7 @@ index 0a8e22d..cb41e4f 100644
          auto numberOfExistingHistFiles = walkLength(dirEntries(lmrCfg.historyDir, nameWithoutDir~".*", SpanMode.shallow));
          string fname = format("%s.%d", basicName, numberOfExistingHistFiles-1);
 diff --git a/src/lmr/timemarching.d b/src/lmr/timemarching.d
-index c0f44ca..9a3e284 100644
+index c0f44ca0..9a3e2848 100644
 --- a/src/lmr/timemarching.d
 +++ b/src/lmr/timemarching.d
 @@ -681,8 +681,17 @@ int integrateInTime(double targetTimeAsRequested)

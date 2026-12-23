@@ -1,7 +1,8 @@
 diff --git a/src/lmr/flowsolution.d b/src/lmr/flowsolution.d
+index f1eecd74..c62bc51c 100644
 --- a/src/lmr/flowsolution.d
 +++ b/src/lmr/flowsolution.d
-@@ -88,6 +88,22 @@ public:
+@@ -104,6 +104,22 @@ public:
          grid_motion = grid_motion_from_name(jsonData["grid_motion"].str);
          auto nBlocksOrig = jsonData["nfluidblock"].integer;
          // -- end initialising from JSONData
@@ -24,7 +25,7 @@ diff --git a/src/lmr/flowsolution.d b/src/lmr/flowsolution.d
  
          // Make a decision about how many blocks to work with.
          // If the caller supplied a number, use that.
-@@ -110,19 +126,25 @@ public:
+@@ -126,19 +142,25 @@ public:
          auto listFileLine = listFile.readln().chomp(); // only comments on the first line
          //
          foreach (ib; 0 .. nBlocks) {
