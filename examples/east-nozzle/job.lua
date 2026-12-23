@@ -28,6 +28,7 @@ config.cfl_value = 0.4
 -- The reactor for two-temperature gases takes its relaxation rate at the start of each of its substeps and does
 -- not see it change, so a step longer than about the relaxation time (0.1 us behind the reflected shock) diverges,
 -- with or without AMR and whatever errTol says. Coarse meshes need this limit; fine ones are below it anyway.
+-- gdtk fixed the reactor in f2d979c (2026-12-19); the limit stays because the README's results were made with it.
 config.dt_max = 4.0e-8
 config.dt_init = 1.0e-9
 config.amr = {

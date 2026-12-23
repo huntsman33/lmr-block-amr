@@ -1,5 +1,5 @@
 diff --git a/src/lmr/bc/boundary_flux_effect.d b/src/lmr/bc/boundary_flux_effect.d
-index 79c8ab68..60008709 100644
+index 8cafd7f5..e90041ee 100644
 --- a/src/lmr/bc/boundary_flux_effect.d
 +++ b/src/lmr/bc/boundary_flux_effect.d
 @@ -82,6 +82,12 @@ BoundaryFluxEffect make_BFE_from_json(JSONValue jsonData, int blk_id, int bounda

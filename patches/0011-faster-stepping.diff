@@ -1,7 +1,8 @@
 diff --git a/src/lmr/makefile b/src/lmr/makefile
+index 339f7c8b..87988471 100644
 --- a/src/lmr/makefile
 +++ b/src/lmr/makefile
-@@ -206,7 +206,11 @@ ifeq ($(DMD), ldc2)
+@@ -217,7 +217,11 @@ ifeq ($(DMD), ldc2)
          FAST_DFLAGS := -w -g -O1 -release -enable-inlining -boundscheck=off --d-version=flavour_fast
      else
          # The usual FAST flags for linux.
@@ -14,36 +15,3 @@ diff --git a/src/lmr/makefile b/src/lmr/makefile
      endif
      ifeq ($(PLATFORM), linux)
  	# Full link-time optimization does not play nicely on macOS
-diff --git a/src/lmr/simcore_gasdynamic_step.d b/src/lmr/simcore_gasdynamic_step.d
---- a/src/lmr/simcore_gasdynamic_step.d
-+++ b/src/lmr/simcore_gasdynamic_step.d
-@@ -957,15 +957,25 @@ void gasdynamic_explicit_increment_with_fixed_grid()
-                     if (blk.active) { blk.applyPreReconAction(SimState.time, gtl, ftl); }
-                 }
-             }
-+            // In structured-grid blocks, the first- and second-order flux calculations set every face
-+            // flow state again, so only the shock detector uses these averages.
-+            immutable bool shock_detector_will_run = GlobalConfig.do_shock_detect && (stage == 1) &&
-+                (!GlobalConfig.frozen_shock_detector ||
-+                 (GlobalConfig.shock_detector_freeze_step > SimState.step));
-             foreach (blk; parallel(localFluidBlocksBySize,1)) {
--                if (blk.active) { blk.set_face_flowstates_to_averages_from_cells(); }
-+                if (!blk.active) continue;
-+                immutable bool flux_calc_sets_faces = (blk.grid_type == Grid_t.structured_grid) &&
-+                    (blk.myConfig.interpolation_order <= 2) &&
-+                    (blk.myConfig.flux_calculator != FluxCalculator.asf) &&
-+                    (blk.myConfig.flux_calculator != FluxCalculator.adaptive_ausmdv_asf);
-+                if (shock_detector_will_run || !flux_calc_sets_faces) {
-+                    blk.set_face_flowstates_to_averages_from_cells();
-+                }
-             }
-             // Phase 04 MPI
-             // We've put this detector step here because it needs the ghost-cell data
-             // to be current, as it should be just after a call to apply_convective_bc().
--            if ((GlobalConfig.do_shock_detect) && (stage == 1) &&
--                ((!GlobalConfig.frozen_shock_detector) ||
--                 (GlobalConfig.shock_detector_freeze_step > SimState.step))) {
-+            if (shock_detector_will_run) {
-                 detect_shocks(gtl, ftl);
-             }
-             // Phase 05a LOCAL

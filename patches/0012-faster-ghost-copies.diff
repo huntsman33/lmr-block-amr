@@ -1,4 +1,5 @@
 diff --git a/src/lmr/bc/ghost_cell_effect/full_face_copy.d b/src/lmr/bc/ghost_cell_effect/full_face_copy.d
+index ff2fd445..2054c0be 100644
 --- a/src/lmr/bc/ghost_cell_effect/full_face_copy.d
 +++ b/src/lmr/bc/ghost_cell_effect/full_face_copy.d
 @@ -1379,7 +1379,7 @@ public:
@@ -55,7 +56,7 @@ diff --git a/src/lmr/bc/ghost_cell_effect/full_face_copy.d b/src/lmr/bc/ghost_ce
                  // The other block is in another MPI process, go fetch the data via messages.
                  //
                  // Wait for non-blocking receive to complete.
-@@ -1658,7 +1658,7 @@ public:
+@@ -1659,7 +1659,7 @@ public:
      void exchange_flowstate_phase0(double t, int gtl, int ftl)
      {
          version(mpi_parallel) {
@@ -64,7 +65,7 @@ diff --git a/src/lmr/bc/ghost_cell_effect/full_face_copy.d b/src/lmr/bc/ghost_ce
                  // The other block is in another MPI process, go fetch the data via messages.
                  // For this particular GhostCellEffect, we are expecting somewhat symmetric
                  // interaction with the other MPI process.
-@@ -1698,7 +1698,7 @@ public:
+@@ -1699,7 +1699,7 @@ public:
      void exchange_flowstate_phase1(double t, int gtl, int ftl)
      {
          version(mpi_parallel) {
@@ -73,7 +74,7 @@ diff --git a/src/lmr/bc/ghost_cell_effect/full_face_copy.d b/src/lmr/bc/ghost_ce
                  // The other block is in another MPI process, go fetch the data via messages.
                  // For this particular GhostCellEffect, we are expecting somewhat symmetric
                  // interaction with the other MPI process.
-@@ -1826,7 +1826,7 @@ public:
+@@ -1830,7 +1830,7 @@ public:
      void exchange_flowstate_phase2(double t, int gtl, int ftl)
      {
          version(mpi_parallel) {
@@ -82,7 +83,7 @@ diff --git a/src/lmr/bc/ghost_cell_effect/full_face_copy.d b/src/lmr/bc/ghost_ce
                  // The source block is in another MPI process, go fetch the data via messages.
                  //
                  size_t nspecies = this_blk.myConfig.n_species;
-@@ -1909,7 +1909,7 @@ public:
+@@ -1916,7 +1916,7 @@ public:
      // look in exchange_flowstate_phase0 for description of activities
      {
          version(mpi_parallel) {
@@ -91,7 +92,7 @@ diff --git a/src/lmr/bc/ghost_cell_effect/full_face_copy.d b/src/lmr/bc/ghost_ce
                  size_t fs_size = 1; // we only want to transfer a single value
                  size_t ne = ghost_cells.length * fs_size;
                  version(complex_numbers) { ne *= 2; }
-@@ -1928,7 +1928,7 @@ public:
+@@ -1935,7 +1935,7 @@ public:
      // look in exchange_flowstate_phase1 for description of activities
      {
          version(mpi_parallel) {
@@ -100,7 +101,7 @@ diff --git a/src/lmr/bc/ghost_cell_effect/full_face_copy.d b/src/lmr/bc/ghost_ce
                  //
                  assert(outgoing_mapped_cells.length == ghost_cells.length,
                         "oops, mismatch in outgoing_mapped_cells and ghost_cells.");
-@@ -1963,7 +1963,7 @@ public:
+@@ -1970,7 +1970,7 @@ public:
      // look in exchange_flowstate_phase2 for description of activities
      {
          version(mpi_parallel) {
@@ -109,7 +110,7 @@ diff --git a/src/lmr/bc/ghost_cell_effect/full_face_copy.d b/src/lmr/bc/ghost_ce
                  assert(outgoing_mapped_cells.length == ghost_cells.length,
                         "oops, mismatch in outgoing_mapped_cells and ghost_cells.");
                  version(mpi_timeouts) {
-@@ -1998,7 +1998,7 @@ public:
+@@ -2005,7 +2005,7 @@ public:
      */
      {
          version(mpi_parallel) {
@@ -118,7 +119,7 @@ diff --git a/src/lmr/bc/ghost_cell_effect/full_face_copy.d b/src/lmr/bc/ghost_ce
                  size_t fs_size = 2;
                  size_t ne = ghost_cells.length * fs_size;
                  version(complex_numbers) { ne *= 2; }
-@@ -2017,7 +2017,7 @@ public:
+@@ -2024,7 +2024,7 @@ public:
      void exchange_turbulent_transprops_phase1()
      {
          version(mpi_parallel) {
@@ -127,7 +128,7 @@ diff --git a/src/lmr/bc/ghost_cell_effect/full_face_copy.d b/src/lmr/bc/ghost_ce
                  assert(outgoing_mapped_cells.length == ghost_cells.length,
                         "oops, mismatch in outgoing_mapped_cells and ghost_cells.");
  
-@@ -2050,7 +2050,7 @@ public:
+@@ -2057,7 +2057,7 @@ public:
      void exchange_turbulent_transprops_phase2()
      {
          version(mpi_parallel) {
@@ -136,7 +137,7 @@ diff --git a/src/lmr/bc/ghost_cell_effect/full_face_copy.d b/src/lmr/bc/ghost_ce
                  assert(outgoing_mapped_cells.length == ghost_cells.length,
                         "oops, mismatch in outgoing_mapped_cells and ghost_cells.");
                  version(mpi_timeouts) {
-@@ -2108,7 +2108,7 @@ public:
+@@ -2115,7 +2115,7 @@ public:
      void exchange_viscous_gradient_phase0(double t, int gtl, int ftl)
      {
          version(mpi_parallel) {
@@ -145,7 +146,7 @@ diff --git a/src/lmr/bc/ghost_cell_effect/full_face_copy.d b/src/lmr/bc/ghost_ce
                  // The other block is in another MPI process, go fetch the data via messages.
                  // For this particular GhostCellEffect, we are expecting somewhat symmetric
                  // interaction with the other MPI process.
-@@ -2149,7 +2149,7 @@ public:
+@@ -2156,7 +2156,7 @@ public:
      void exchange_viscous_gradient_phase1(double t, int gtl, int ftl)
      {
          version(mpi_parallel) {
@@ -154,7 +155,7 @@ diff --git a/src/lmr/bc/ghost_cell_effect/full_face_copy.d b/src/lmr/bc/ghost_ce
                  // The other block is in another MPI process, go fetch the data via messages.
                  // For this particular GhostCellEffect, we are expecting somewhat symmetric
                  // interaction with the other MPI process.
-@@ -2272,7 +2272,7 @@ public:
+@@ -2279,7 +2279,7 @@ public:
      void exchange_viscous_gradient_phase2(double t, int gtl, int ftl)
      {
          version(mpi_parallel) {
@@ -163,7 +164,7 @@ diff --git a/src/lmr/bc/ghost_cell_effect/full_face_copy.d b/src/lmr/bc/ghost_ce
                  // The source block is in another MPI process, go fetch the data via messages.
                  //
                  size_t nspecies = this_blk.myConfig.n_species;
-@@ -2370,6 +2370,24 @@ public:
+@@ -2377,6 +2377,24 @@ public:
      }
  
      @nogc
@@ -188,7 +189,7 @@ diff --git a/src/lmr/bc/ghost_cell_effect/full_face_copy.d b/src/lmr/bc/ghost_ce
      override void apply_structured_grid(double t, int gtl, int ftl)
      {
          // We presume that all of the exchange of data happened earlier,
-@@ -2380,8 +2398,8 @@ public:
+@@ -2387,8 +2405,8 @@ public:
                  ghost_cells[i].fs.reorient_vector_quantities(Rmatrix);
              }
              // The following call to encode_conserved is needed
@@ -200,6 +201,7 @@ diff --git a/src/lmr/bc/ghost_cell_effect/full_face_copy.d b/src/lmr/bc/ghost_ce
      } // end apply_structured_grid()
  
 diff --git a/src/lmr/globalconfig.d b/src/lmr/globalconfig.d
+index 9b25692f..6b2a44ac 100644
 --- a/src/lmr/globalconfig.d
 +++ b/src/lmr/globalconfig.d
 @@ -940,6 +940,9 @@ final class GlobalConfig {

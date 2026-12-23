@@ -157,10 +157,11 @@ These remain open.
 - A gdtk checkout and an installed `lmr` (`$DGD` set).
 - LDC (the D compiler that gdtk uses).
 - Python 3, for the validation scripts. The cone needs numpy and `gdtk.ideal_gas_flow`.
-- **The core patches in [patches/](patches/)** applied to gdtk, and `lmr` built with the AMR runtime:
+- **The core patches in [patches/](patches/)** applied to gdtk `master` at 65ea885b (2026-12-23), and `lmr` built with the AMR runtime.
+  Older versions of the patches, for gdtk e8d014b5, are in tag v0.1.0.
 
   ```
-  cd ~/gdtk && for p in /path/to/lmr-block-amr/patches/*.diff; do git apply "$p"; done
+  cd ~/gdtk && git checkout 65ea885b && for p in /path/to/lmr-block-amr/patches/*.diff; do git apply "$p"; done
   cd src/lmr && make FLAVOUR=fast WITH_AMR=1 AMR_DIR=/path/to/lmr-block-amr install
   ```
 
@@ -176,11 +177,11 @@ These remain open.
   | `0008-amr-newton-krylov-hooks` | `newtonkrylovsolver.d`: set-up and restart (H3), regrid when a cycle is due and start the new mesh afresh (H7), regrid instead of stopping while cycles remain (H7), each snapshot's block layout and whole-directory snapshot rotation (H5), and the MPI reflux in the residual (H11) |
   | `0009-amr-subcycling-hook` | `timemarching.d`: with subcycling, the AMR driver chooses the coarse time step and steps each level itself (H8) |
   | `0010-amr-history-hooks` | `history.d`: a history point keeps one file while its cell changes with the mesh (H13); `timemarching.d`: no forced garbage collection after each history or loads write in in-loop runs (H14) |
-  | `0011-faster-stepping` | not an AMR hook, and works without it: the explicit fixed-grid step skips a face average that structured blocks overwrite before use (reported as [gdtk issue 187](https://github.com/gdtk-uq/gdtk/issues/187)), and the makefile takes `OPT` and `MCPU` |
+  | `0011-faster-stepping` | not an AMR hook: the makefile takes `OPT` and `MCPU`. (Its other part, skipping a face average that structured blocks overwrite, is in gdtk itself since 9f4ce29.) |
   | `0012-faster-ghost-copies` | not an AMR hook: a full-face copy between same-level blocks remembers whether its neighbour is on the same MPI rank (instead of searching the rank's block list in every exchange, which grows with the square of the number of blocks), and ghost cells encode their conserved quantities only for block marching. Identical results; an AMR cell-step about 10% cheaper on one rank (`EILMER_PATCH_AMR.md` §18) |
   | `0013-amr-copy-exchange-hooks` | `simcore_exchange.d`: after the core exchanges viscous gradients, shock detector values and turbulent viscosity across block joins, the same-level copies of run blocks take them too (H15–H17), so viscous runs merge as fully as inviscid ones |
 
-  For a faster `lmr`, add `OPT=-O3 MCPU=x86-64-v3` to the second command (any processor with AVX2). With `0011` this is 1.2–1.4× faster, with identical results (`EILMER_PATCH_AMR.md` §17).
+  For a faster `lmr`, add `OPT=-O3 MCPU=x86-64-v3` to the second command (any processor with AVX2). With the skipped face average this was 1.2–1.4× faster, with identical results (`EILMER_PATCH_AMR.md` §17).
 
   An `lmr` without `WITH_AMR=1` rejects the conservative joins as an unknown effect type; use `lmr-amr adapt --joins=mapped` with it.
 

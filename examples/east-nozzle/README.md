@@ -45,4 +45,5 @@ as T_0; "uniform 4" is the mean difference along the axis from the finest unifor
 `job.lua` sets `config.dt_max` to 4e-8 s. Without it the runs crash when the shock reflects, with or without AMR. gdtk's
 reactor for multi-temperature gases updates the modal energies within a substep but takes its relaxation rates from the modal
 temperatures, which it updates only between substeps. Its error estimate is then zero, `errTol` has no effect, and the relaxation
-diverges once the step exceeds about the relaxation time (1e-7 s at 8 MPa and 5,600 K). A closed box of this gas at rest shows the same.
+diverges once the step exceeds about the relaxation time (1e-7 s at 8 MPa and 5,600 K). A closed box of this gas at rest shows the same. gdtk fixed this in f2d979c (2026-12-19), on which the patches now build; the
+limit stays because the results here were made with it.

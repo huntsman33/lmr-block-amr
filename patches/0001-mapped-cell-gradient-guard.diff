@@ -1,8 +1,8 @@
 diff --git a/src/lmr/bc/ghost_cell_effect/mapped_cell_copy.d b/src/lmr/bc/ghost_cell_effect/mapped_cell_copy.d
-index 78494d47..56567e98 100644
+index b8c9b082..44a04e7b 100644
 --- a/src/lmr/bc/ghost_cell_effect/mapped_cell_copy.d
 +++ b/src/lmr/bc/ghost_cell_effect/mapped_cell_copy.d
-@@ -1358,6 +1358,9 @@ public:
+@@ -1381,6 +1381,9 @@ public:
          } else { // not mpi_parallel
              // For a single process, just access the data directly.
              foreach (i, mygc; ghost_cells) {
