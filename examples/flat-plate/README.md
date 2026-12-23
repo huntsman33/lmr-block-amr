@@ -46,3 +46,13 @@ coarse meshes (see `flat_wall` in `../lmrsnap.py`).
 (`EILMER_PATCH_AMR.md` §19). The results are those of the table above: τ_w 6.7764 Pa (0.37%), q_w 315.7 W/m²,
 the same cells and cell-steps. On the Azure D8as_v4 a cell-step costs 21% less on one rank, and the run to 0.3 plate
 lengths takes 19% less wall time on four.
+
+## Löhner's error estimator (2026-12-24)
+
+At its default thresholds (0.8, 0.2) Löhner never refines the layer, even on density, pressure and
+velocity together: across the layer on the base mesh it is at most 0.45, so by its measure 7 cells resolve
+the profile, and the run is uniform 24 (q_w 953 W/m²). With `PLATE_LOHNER_REFINE=0.3 PLATE_LOHNER_COARSEN=0.1`
+the layer refines, but blocks along its edge keep changing level (4,053 of 7,700 regrids changed the mesh):
+the wall shear spikes by up to 166% between columns where they do, and the profiles end twice as far from
+the similarity solution as with `velocity_jump` (u 0.89% rms, T 0.90 K), for 31% more cell-steps. Keep the
+velocity jump for wall layers. EILMER_PATCH_AMR.md §21.

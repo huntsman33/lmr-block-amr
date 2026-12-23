@@ -32,9 +32,10 @@ config.amr = {
    -- SWBLI_RUNBS=n runs complete groups of same-level leaves as blocks of up to n cells a side (§19;
    -- default twice the leaf size in transient runs; the leaf size turns merging off).
    run_block_size = os.getenv("SWBLI_RUNBS") and {tonumber(os.getenv("SWBLI_RUNBS")), tonumber(os.getenv("SWBLI_RUNBS"))} or {},
-   sensor = "pressure_jump+velocity_jump",
+   sensor = os.getenv("SWBLI_SENSOR") or "pressure_jump+velocity_jump",
    f_refine = tonumber(os.getenv("SWBLI_FREFINE") or "0.03"),
    f_coarsen = tonumber(os.getenv("SWBLI_FCOARSEN") or "0.015"),
+   lohner = require('amr').lohnerFromEnv("SWBLI"),  -- SWBLI_SENSOR=lohner: SWBLI_LOHNER_VARS etc.
    buffer_blocks = 1,
    regrid_interval = (mode == "transient") and 10 or 0,
    steady_cycles = (mode == "steady") and tonumber(os.getenv("SWBLI_CYCLES") or "0") or 0,

@@ -29,9 +29,10 @@ config.amr = {
    mode = "block",
    max_level = tonumber(os.getenv("ODW_LEVELS") or "2"),
    block_size = {8, 8},
-   sensor = "pressure_jump",
+   sensor = os.getenv("ODW_SENSOR") or "pressure_jump",
    f_refine = tonumber(os.getenv("ODW_FREFINE") or "0.1"),
    f_coarsen = tonumber(os.getenv("ODW_FCOARSEN") or "0.05"),
+   lohner = require('amr').lohnerFromEnv("ODW"),  -- ODW_SENSOR=lohner: ODW_LOHNER_VARS etc.
    buffer_blocks = 1,
    regrid_interval = 10,
    subcycle = (os.getenv("ODW_SUBCYCLE") or "0") == "1",

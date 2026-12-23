@@ -29,3 +29,9 @@ against the exact solution, over the smooth region behind the wave and over the 
 - **AMR is as accurate as the uniform mesh of its finest cells**, also behind the wave, where the reaction is refined only next to the front.
 - **Cost:** 1.7× and 3.0× fewer cell-steps with 1 and 2 levels, and 1.4× and 2.2× less wall time.
 - **Every error falls at close to first order**, as expected behind a captured shock.
+
+## Löhner's error estimator (2026-12-24)
+
+`ODW_SENSOR=lohner ./run-study.sh amr 2 -lohner` (density and pressure, default thresholds 0.8 and 0.2)
+gives the pressure jump's results: wave angle 45.043°, smooth-region errors ρ 0.203%, p 0.054%, B 0.267%,
+with 18,496 cells against 20,416 and 1.30e8 cell-steps against 1.45e8. EILMER_PATCH_AMR.md §21.

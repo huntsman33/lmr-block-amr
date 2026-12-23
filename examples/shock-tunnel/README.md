@@ -43,3 +43,12 @@ Times are in half-heights over a₁.
 - **AMR follows the uniform mesh of its finest cells**, with 2.2×, 4.3× and 8.1× fewer cell-steps (1, 2, 3 levels) and up to 4.6× less wall time.
 - **The reservoir settles within about 1% of the one-dimensional theory** on every mesh, and does not move towards it as the mesh is
   refined: waves still cross the two-dimensional reservoir at t = 4–5 (p₅ varies by 1.4–4% between the snapshots averaged).
+
+## Löhner's error estimator (2026-12-24)
+
+`TUNNEL_SENSOR=lohner ./run-study.sh amr 3 -lohner` (density and pressure, default thresholds 0.8 and 0.2)
+gives the same shock, reservoir and nozzle as the pressure jump at 5% (p₅/p₁ 43.06, ṁ 1.015, p₀ 0.992), with
+16,128 cells against 16,704 and 1.44e8 cell-steps against 1.73e8. The density error along the tube is 0.41%
+against 0.33%, as on uniform 64, and all of the difference is in the expansion fan: its interior is nearly
+linear, so Löhner leaves it on levels 0–1. `TUNNEL_LOHNER_REFINE=0.5` changes nothing (0.41%).
+EILMER_PATCH_AMR.md §21.

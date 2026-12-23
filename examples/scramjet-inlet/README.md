@@ -45,3 +45,14 @@ Errors against theory:
 without AMR: after 1,500 steps the residual is 3.5e-3 on uniform 32, and 5.2e-4 with 1 level of AMR. The stalled solutions
 are as accurate as the time-marched ones (L1(p) 2.90% and 2.87%), but on uniform 32 the
 steady run took ten times longer (343 s against 33 s).
+
+## Löhner's error estimator (2026-12-24)
+
+`INLET_SENSOR=lohner ./run-study.sh amr 3 -tr-lohner` (density and pressure, default thresholds 0.8 and
+0.2) gives the pressure jump's results in every region and at the exit: with 3 levels L1(p) 0.71%, p₀ 0.6176,
+ṁ 0.9966, with 44,608 cells against 52,096 and 7.85e8 cell-steps against 9.16e8; with 2 levels the same
+again, with 12% fewer cell-steps. EILMER_PATCH_AMR.md §21.
+
+`validate.py` now samples the exit plane along a line through the outermost cell centres: it used to take
+the cells at the largest x, which is one column only when every exit cell is on the same level. The earlier
+runs give the same values as before.

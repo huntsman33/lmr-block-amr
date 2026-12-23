@@ -40,6 +40,7 @@ config.amr = {
    sensor = os.getenv("LEHR_SENSOR") or "density_jump",
    f_refine = tonumber(os.getenv("LEHR_FREFINE") or "0.1"),
    f_coarsen = tonumber(os.getenv("LEHR_FCOARSEN") or "0.05"),
+   lohner = require('amr').lohnerFromEnv("LEHR"),  -- LEHR_SENSOR=lohner: LEHR_LOHNER_VARS etc.
    buffer_blocks = 1,
    regrid_interval = 10,
    subcycle = (os.getenv("LEHR_SUBCYCLE") or "0") == "1",

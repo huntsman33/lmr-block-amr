@@ -49,3 +49,10 @@ Transient runs now merge complete groups of same-level leaves into 16×16 run bl
 On this case the results stay within the run's own unsteadiness: with 2 levels the standoff is 0.284 R (0.287 before; it varies by
 0.008 to 0.013 R over the averaging time), and with 3 levels 0.222 R with the shock 1.6% of the nose radius rms from the photograph
 (1.5% before), with the same cell-steps to within 1%.
+
+## Löhner's error estimator (2026-12-24)
+
+`LEHR_SENSOR=lohner ./run-study.sh amr 3 -lohner` (density and pressure, default thresholds 0.8 and 0.2)
+gives the density jump's results: with 3 levels a standoff of 0.223 R and the shock 1.53% of the nose radius
+rms from the photograph (0.222 R, 1.59%), with 4% fewer cell-steps; with 2 levels 0.286 R (0.284 R, within
+the spread of 0.008 R), with 5% fewer. EILMER_PATCH_AMR.md §21.

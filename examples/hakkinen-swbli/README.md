@@ -47,3 +47,13 @@ mesh; the experiment gives 1.41 and inviscid theory 1.400.
 (`EILMER_PATCH_AMR.md` §19). With 2 levels the results are those of the table above: separation at 37.72 mm,
 reattachment at 58.12 mm, C_f ahead of the bubble −3.04%, with the same cell-steps. On the Azure D8as_v4 a cell-step
 costs 21% less on one rank.
+
+## Löhner's error estimator (2026-12-24)
+
+At its default thresholds (0.8, 0.2) Löhner never refines here, on density, pressure and velocity
+together: the shocks raise the pressure by about 1.2 each and are spread over 3–4 cells of the base mesh, so
+the filter holds the estimator to 0.28–0.42, and the run is uniform 32. With
+`SWBLI_SENSOR=lohner SWBLI_LOHNER_VARS=rho,p,vel SWBLI_LOHNER_REFINE=0.3 SWBLI_LOHNER_COARSEN=0.1` it gives
+the tuned jump sensor's result: separation 37.74 mm, reattachment 58.21 mm, C_f ahead of the bubble −2.94%,
+wall shear 1.0% rms from uniform 128 (0.5% for the jump sensor), with 24,256 cells against 29,440 and
+1.63e9 cell-steps against 1.98e9. EILMER_PATCH_AMR.md §21.
