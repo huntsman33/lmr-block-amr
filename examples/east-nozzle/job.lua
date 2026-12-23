@@ -36,9 +36,10 @@ config.amr = {
    mode = "block",
    max_level = tonumber(os.getenv("EAST_LEVELS") or "2"),
    block_size = {8, 8},
-   sensor = "pressure_jump",
+   sensor = os.getenv("EAST_SENSOR") or "pressure_jump",
    f_refine = tonumber(os.getenv("EAST_FREFINE") or "0.03"),  -- 0.1 leaves the smooth flow at the throat coarse
    f_coarsen = tonumber(os.getenv("EAST_FCOARSEN") or "0.015"),
+   lohner = require('amr').lohnerFromEnv("EAST"),             -- EAST_SENSOR=lohner: EAST_LOHNER_VARS etc.
    buffer_blocks = 1,
    regrid_interval = 10,
    subcycle = (os.getenv("EAST_SUBCYCLE") or "0") == "1",

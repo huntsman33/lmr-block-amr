@@ -814,3 +814,111 @@ The patches now apply to gdtk `master` at 65ea885b, 54 commits after e8d014b5. T
 - **Speed:** wall times are the same within the laptop's noise.
 
 **Not yet redone:** the full validation studies of the examples, and timings on the VM. EAST still caps `dt_max`: its results were made with the cap, and gdtk since f2d979c no longer needs it.
+
+## 21. Löhner's error estimator and Richardson convergence checks (2026-12-24)
+
+The jump sensors compare neighbouring cells, so their thresholds depend on the flow: the double Mach
+reflection uses a 5% density jump, and the EAST nozzle needs a 3% pressure jump, because its throat is
+a smooth expansion that a 10% jump never refines. Error estimators of the size of a jump don't know
+when smooth flow is resolved.
+
+### Löhner's estimator (`sensor = "lohner"`)
+
+**What it computes** (`adapt.d`: `lohnerTerms`, `lohnerValue`; `regrid.d`: `lohnerSensor`): in each
+cell, along each index direction d, with neighbours q₋ and q₊,
+
+    E = sqrt( Σ_d (q₊ − 2q + q₋)² / Σ_d (|q₊ − q| + |q − q₋| + ε (|q₊| + 2|q| + |q₋|))² ),
+
+the form of Löhner (1987) used by PARAMESH and FLASH, without the mixed derivatives, so that only face
+neighbours are read.
+- **Range:** E runs from 0 (linear) to 1 (an isolated jump).
+- **Smooth flow:** E falls with the cell size, about h|q''|/(2|q'|), so smooth regions refine until
+  they are resolved and then stop.
+- **The filter** ε (0.01) ignores ripples small against the variable itself.
+- **Several variables:** the cell takes the largest E over the variables:
+  - `rho`, `p`, `T`;
+  - `vel`: each component, filtered by speed plus sound speed;
+  - `tv`: the first modal temperature.
+- **Neighbours:**
+  - they come from the faces' stencils, so they include the ghost cells of block joins;
+  - a direction whose neighbour lies beyond a physical boundary is left out, as the jump sensors leave
+    out those faces.
+
+**Thresholds:**
+- The defaults are FLASH's: `lohner = {refine = 0.8, coarsen = 0.2, filter = 0.01}`, with variables
+  `{"rho", "p"}`.
+- E is mapped linearly onto the jump sensors' scale, so that `coarsen` goes to `f_coarsen` and `refine`
+  to `f_refine`. The leaf choice is unchanged: a cell refines if any sensor is above its own refine
+  threshold, and coarsens only if all are below their own coarsen thresholds.
+
+**Where it runs:**
+- in the loop only: transient runs and steady Newton–Krylov cycles;
+- `lmr-amr adapt` (offline) still takes the jump sensors only.
+
+**Results** (laptop, shared memory, base + 2 levels, against the runs of §14 on the same meshes):
+
+| Case | Sensor | Accuracy | Cells at end | Cell-steps |
+|---|---|---|---|---|
+| Double Mach, 48 + 2 | density jump 5% (tuned) | triple point 9.82°, L1 0.78% from uniform 384 | 45,120 | 5.32e7 |
+| | **Löhner, defaults** | 9.80°, 0.80% | 42,432 | 5.16e7 |
+| EAST, + 2 levels | pressure jump 10% | T_v 1.67% from uniform 4, p 0.76%, 5/15 in the error bars | 13,056 | 6.8e7 |
+| | pressure jump 3% (tuned) | 1.04%, 0.28%, 7/15 | 18,432 | 1.34e8 |
+| | Löhner (rho, p) | 1.64%, 0.50%, 6/15 | 18,048 | 1.01e8 |
+| | Löhner (rho, p), refine 0.5 | 1.24%, 0.39%, 7/15 | 21,888 | 1.88e8 |
+| | **Löhner (rho, p, tv)** | **0.84%**, 0.42%, 7/15; rms from the measurements 0.035 (0.036 tuned) | 19,200 | 1.62e8 |
+
+- **Double Mach:** at its default thresholds Löhner gives what the hand-tuned density jump gave, with
+  6% fewer cells.
+- **EAST:** on density and pressure Löhner sees the smooth throat no better than the 10% jump. The
+  estimator is right that density and pressure are resolved there; what isn't is the vibrational
+  temperature, which freezes in the expansion. With `tv` among its variables it beats the tuned 3% jump
+  in T_v, for 21% more cell-steps. The variables carry the physics: choose those whose error matters.
+
+**Checks:**
+- unit tests (`amr_test.d`, `testLohner`): 0 on linear profiles, nearly 1 at a jump, never above 1,
+  falling with the cell size on a smooth profile, the threshold map, and the settings;
+- with any jump sensor alone, solutions are byte-identical to the build before (forward step, subcycled,
+  viscous plate, Sedov, steady wedge, 4 ranks); only the forest file changes, which now records the
+  Löhner settings;
+- under MPI (`tests/lohner`): the forward step with Löhner on 4 ranks chooses the same leaves at every
+  regrid and gives every cell bit for bit what shared memory gives.
+
+### Richardson extrapolation (`examples/richardson.py`)
+
+**What it gives:**
+- the observed order of accuracy p from three meshes, finest first;
+- the extrapolated value;
+- Roache's grid convergence index (GCI, safety factor 1.25);
+- the asymptotic-range check GCI₃₂ / (r^p GCI₂₁), which is 1 when the meshes are in range.
+
+It follows Celik et al., J. Fluids Eng. 130 (2008), so the two refinement ratios need not be equal.
+
+**Two modes:**
+- **Scalars** (`--values F1 F2 F3`).
+- **Fields of three runs:**
+  - the finer runs are averaged by volume onto the coarsest one's cells (nearest centre), so that cell
+    averages, the finite-volume unknowns, are compared;
+  - the order comes from the volume-weighted L1 norms of the differences;
+  - each cell is classed as converging monotonically, oscillating or diverging;
+  - `--region` limits the comparison, e.g. to smooth flow, or to where AMR runs are at their finest level.
+
+**On the existing studies:**
+- **Flat plate, uniform 96/48/24:**
+  - T and u have L1 order 1.2–1.3. The 41% of cells that converge monotonically have a median order of
+    1.9, so the smooth flow is second order and the leading edge holds the global order down.
+  - **The wall heat flux** (318, 518, 953 W/m²): order 1.1, but the asymptotic check gives 0.61, so the
+    meshes are not yet in range. The extrapolated 148 W/m² (fine-mesh GCI 67%) is only indicative.
+  - **The wall shear** is converged to 0.33% (check 1.00).
+- **Double Mach, uniform 384/192/96:** ρ and p have order 0.6–0.7, as shock-dominated flow should
+  (discontinuities converge at first order or less in L1). The monotone cells have a median order of 1.5–1.6.
+- **EAST, uniform 4/2/1:**
+  - global T has an order near 0, dominated by where the moving shocks and the contact surface sit;
+  - p has order 0.45;
+  - a smooth region (`--region`) is the meaningful check there.
+
+**Open:**
+- Löhner in `lmr-amr adapt`;
+- the mixed second derivatives (they need corner ghost cells);
+- a Richardson error estimate in the loop (Berger–Oliger style), which would need a coarsened step;
+- Löhner on the other stress cases.
+

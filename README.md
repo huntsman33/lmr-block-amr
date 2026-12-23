@@ -156,7 +156,7 @@ These remain open.
 
 - A gdtk checkout and an installed `lmr` (`$DGD` set).
 - LDC (the D compiler that gdtk uses).
-- Python 3, for the validation scripts. The cone needs numpy and `gdtk.ideal_gas_flow`.
+- Python 3, for the validation scripts. The cone needs numpy and `gdtk.ideal_gas_flow`; `examples/richardson.py` needs scipy.
 - **The core patches in [patches/](patches/)** applied to gdtk `master` at 65ea885b (2026-12-23), and `lmr` built with the AMR runtime.
   Older versions of the patches, for gdtk e8d014b5, are in tag v0.1.0.
 
@@ -200,6 +200,40 @@ In the job file given to `lmr prep-sim` (and in the grid script, for curved-boun
 require 'amr'
 config.amr = {enabled=true, max_level=2, block_size={8, 8}, f_refine=0.1, f_coarsen=0.05, buffer_blocks=1}
 ```
+
+**Sensors** (`sensor`, one or several joined by `+`; a cell takes the largest):
+
+| Sensor | Value in a cell | Thresholds |
+|---|---|---|
+| `pressure_jump` (default), `density_jump` | the largest relative jump to a face neighbour, \|Δq\| / min(q) | `f_refine`, `f_coarsen` |
+| `velocity_jump` | \|ΔV\| over the mean of speed plus sound speed (shear layers) | `f_refine`, `f_coarsen` |
+| `lohner` | Löhner's error estimator, 0 to 1: second differences over filtered first differences, along each index direction, largest over its variables | `lohner.refine`, `lohner.coarsen` (0.8, 0.2) |
+
+```lua
+config.amr = {..., sensor = "lohner", lohner = {variables = {"rho", "p", "tv"}, refine = 0.8, coarsen = 0.2, filter = 0.01}}
+```
+
+Löhner's estimator is normalised, so its thresholds carry from case to case: it is near 1 at a
+discontinuity, whatever its strength, and in smooth flow it falls as the cells shrink, so smooth
+regions refine until they are resolved and then stop. Its variables are `rho`, `p`, `T`, `vel` (each
+component) and `tv` (the first modal temperature of a multi-temperature gas). At its default thresholds
+it matches the jump sensors where they were tuned by hand: on the double Mach reflection, the density jump
+at 5% (triple point 9.80° against 9.82°, 0.80% against 0.78% from uniform 384, 6% fewer cells), and on the
+EAST nozzle, with `tv` among its variables, it beats the pressure jump at 3% (vibrational temperature 0.84%
+from uniform 4 against 1.04%; EILMER_PATCH_AMR.md §21). Combined with a jump sensor, each keeps its own
+thresholds. `lmr-amr adapt` (offline) takes the jump sensors only.
+
+**Checking convergence:** [examples/richardson.py](examples/richardson.py) gives the observed order of
+accuracy, the Richardson-extrapolated value and the grid convergence index (GCI) from three meshes,
+for a scalar (`--values F1 F2 F3`) or for fields of three runs, averaged onto the coarsest run's cells:
+
+```
+python3 examples/richardson.py uniform-96 uniform-48 uniform-24 --var T --var p   # finest first
+python3 examples/richardson.py --values 318 518 953                               # e.g. a wall heat flux
+```
+
+It says when the meshes are not yet in the asymptotic range, where the extrapolation means nothing.
+It needs scipy.
 
 For a **transient** run, that is all: `lmr run` regrids every `regrid_interval`
 steps (default 10). Each snapshot keeps its own
@@ -326,7 +360,7 @@ For steady runs on fine structured meshes, set `config.epsilon_van_albada = 1.0e
 | `examples/` | wedge, cone and sphere (steady), forward step, Sedov blast, double Mach reflection, shock tunnel, oblique detonation, scramjet inlet, flat plate, shock / boundary-layer interaction, two-temperature nozzle and reacting sphere (transient) validation studies |
 | `amr_test.d` | unit tests (`make test`) |
 | `gpu/` | the GPU spike (Stage E2): a CUDA/OpenMP test program, not part of `lmr` |
-| `tests/` | run tests: curved-boundary snapping, history and loads, base blocks of one leaf, run blocks |
+| `tests/` | run tests: curved-boundary snapping, history and loads, base blocks of one leaf, run blocks, the Löhner sensor under MPI |
 | `patches/` | changes needed in the gdtk core |
 
 In gdtk itself, this directory would sit at `src/lmr/amr`, and `lua/amr.lua` at `src/lmr/lua-modules/amr.lua`.

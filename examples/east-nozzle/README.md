@@ -40,6 +40,15 @@ as T_0; "uniform 4" is the mean difference along the axis from the finest unifor
   vibrational temperature is set there. With 0.1, two levels were little better than uniform 2. The default is now 0.03 (0.015 to
   coarsen), which refines the throat by one level and the nozzle behind it by two.
 
+## Löhner's error estimator (2026-12-24)
+
+`EAST_SENSOR=lohner EAST_LOHNER_VARS=rho,p,tv ./run-study.sh amr 2 -lohner-tv` refines with Löhner's
+estimator on density, pressure and the vibrational temperature, at its default thresholds (0.8, 0.2):
+T_v 0.84% from uniform 4 (the tuned 3% pressure jump: 1.04%), p 0.42%, 0.035 rms from the measurements,
+7 of 15 points inside the error bars; 19,200 cells and 1.6e8 cell-steps (21% more than the tuned jump).
+On density and pressure alone it sees the throat no better than the 10% jump (1.64%): the vibrational
+temperature, which freezes in the expansion, is what needs the cells. EILMER_PATCH_AMR.md §21.
+
 ## A limit on the time step
 
 `job.lua` sets `config.dt_max` to 4e-8 s. Without it the runs crash when the shock reflects, with or without AMR. gdtk's

@@ -53,9 +53,10 @@ config.amr = {
    -- STEP_RUNBS=n runs complete groups of same-level leaves as blocks of up to n cells a side (§19;
    -- default twice the leaf size in transient runs; the leaf size turns merging off).
    run_block_size = os.getenv("STEP_RUNBS") and {tonumber(os.getenv("STEP_RUNBS")), tonumber(os.getenv("STEP_RUNBS"))} or {},
-   sensor = "pressure_jump",
+   sensor = os.getenv("STEP_SENSOR") or "pressure_jump",
    f_refine = tonumber(os.getenv("STEP_FREFINE") or "0.1"),
    f_coarsen = tonumber(os.getenv("STEP_FCOARSEN") or "0.05"),
+   lohner = require('amr').lohnerFromEnv("STEP"),             -- STEP_SENSOR=lohner: STEP_LOHNER_VARS etc.
    buffer_blocks = 1,
    regrid_interval = tonumber(os.getenv("STEP_REGRID") or "10"),
    subcycle = (os.getenv("STEP_SUBCYCLE") or "0") == "1",
