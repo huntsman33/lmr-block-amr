@@ -27,6 +27,13 @@ slipstream the pressure is continuous.
   foot of the stem forward, and every mesh gives 9.8–9.9°.
 - **Whole field:** mean |ρ − ρ_ref| / mean ρ_ref behind the shocks, against uniform 384.
 
+## Löhner's error estimator (2026-12-24)
+
+`DMR_SENSOR=lohner ./run-study.sh amr 2 -lohner` (density and pressure, default thresholds 0.8 and 0.2,
+no tuning) gives what the tuned 5% density jump gives: triple point 9.80° (9.82°), L1 0.80% from
+uniform 384 (0.78%), with 42,432 cells against 45,120 and 5.16e7 cell-steps against 5.32e7.
+EILMER_PATCH_AMR.md §21.
+
 ## Results (2026-12-16; `lmr run`, 20 threads, one run each)
 
 | Mesh | χ | ρ₂ (theory) | p₂ (theory) | ρ₃ (theory) | ρ diff | Cells at end | Cell-steps | Wall |

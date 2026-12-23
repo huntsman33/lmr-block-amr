@@ -1155,11 +1155,12 @@ public:
     void liveSensor(FluidBlock blk, double[] sensor)
     {
         sensor[] = 0.0;
-        bool useP, useRho, useV;
+        bool useP, useRho, useV, useLohner;
         foreach (s; sensorNames(P.sensor)) {
             if (s == "pressure_jump") useP = true;
             if (s == "density_jump") useRho = true;
             if (s == "velocity_jump") useV = true;
+            if (s == "lohner") useLohner = true;
         }
         foreach (f; blk.faces) {
             auto L = f.left_cell, R = f.right_cell;
@@ -1180,6 +1181,79 @@ public:
             }
             if (!L.is_ghost) sensor[L.id] = fmax(sensor[L.id], s);
             if (!R.is_ghost) sensor[R.id] = fmax(sensor[R.id], s);
+        }
+        if (useLohner) lohnerSensor(blk, sensor);
+    }
+
+    /**
+     * Löhner's error estimator (adapt.d, lohnerTerms) in every interior cell of a structured block, put on
+     * the scale of the jump sensors and kept where it is larger. The neighbours along each index line come
+     * from the faces' stencils, so they include the ghost cells of block joins (coarse-fine ones hold the
+     * prolonged or restricted values). A direction whose neighbour lies beyond a physical boundary is left
+     * out, as the jump sensors leave out those faces. The value is the largest over the variables in
+     * config.amr.lohner.variables; velocity counts each component, filtered by speed plus sound speed.
+     */
+    void lohnerSensor(FluidBlock blk, double[] sensor)
+    {
+        auto sb = cast(SFluidBlock) blk;
+        if (sb is null) throw new Exception("AMR: the Löhner sensor needs structured blocks.");
+        immutable int nd = (GlobalConfig.dimensions == 3) ? 3 : 2;
+        immutable double eps = P.lohnerFilter;
+        bool inside(FVInterface f, bool left) {
+            if (f.is_on_boundary && !startsWith(blk.bc[f.bc_id].type, "exchange_")) return false;
+            return left ? f.left_cells.length > 0 : f.right_cells.length > 0;
+        }
+        double speed(FluidFVCell c) {
+            auto fs = c.fs;
+            return sqrt(fs.vel.x.re * fs.vel.x.re + fs.vel.y.re * fs.vel.y.re + fs.vel.z.re * fs.vel.z.re) + fs.gas.a.re;
+        }
+        double scalar(FluidFVCell c, string v) {
+            switch (v) {
+            case "rho": return c.fs.gas.rho.re;
+            case "p": return c.fs.gas.p.re;
+            case "T": return c.fs.gas.T.re;
+            case "tv":
+                if (c.fs.gas.T_modes.length == 0) throw new Exception("AMR: Löhner variable 'tv' needs a multi-temperature gas.");
+                return c.fs.gas.T_modes[0].re;
+            default: throw new Exception("AMR: unknown Löhner variable " ~ v);
+            }
+        }
+        double component(FluidFVCell c, int d) { return (d == 0) ? c.fs.vel.x.re : (d == 1) ? c.fs.vel.y.re : c.fs.vel.z.re; }
+        foreach (k; 0 .. sb.nkc) foreach (j; 0 .. sb.njc) foreach (i; 0 .. sb.nic) {
+            auto C = sb.get_cell(i, j, k);
+            FluidFVCell[2][3] nb;
+            bool[3] use;
+            foreach (d; 0 .. nd) {
+                FVInterface fLo, fHi;
+                if (d == 0) { fLo = sb.faces[sb.ifi_index(i, j, k)]; fHi = sb.faces[sb.ifi_index(i + 1, j, k)]; }
+                else if (d == 1) { fLo = sb.faces[sb.ifj_index(i, j, k)]; fHi = sb.faces[sb.ifj_index(i, j + 1, k)]; }
+                else { fLo = sb.faces[sb.ifk_index(i, j, k)]; fHi = sb.faces[sb.ifk_index(i, j, k + 1)]; }
+                use[d] = inside(fLo, true) && inside(fHi, false);
+                if (use[d]) nb[d] = [fLo.left_cells[0], fHi.right_cells[0]];
+            }
+            double e = 0.0;
+            foreach (v; P.lohnerVariables) {
+                if (v == "vel") {
+                    foreach (comp; 0 .. nd) {
+                        double num2 = 0.0, den2 = 0.0;
+                        foreach (d; 0 .. nd) {
+                            if (!use[d]) continue;
+                            lohnerTerms(component(nb[d][0], comp), component(C, comp), component(nb[d][1], comp),
+                                        speed(nb[d][0]) + 2.0 * speed(C) + speed(nb[d][1]), eps, num2, den2);
+                        }
+                        e = fmax(e, lohnerValue(num2, den2));
+                    }
+                } else {
+                    double num2 = 0.0, den2 = 0.0;
+                    foreach (d; 0 .. nd) {
+                        if (!use[d]) continue;
+                        immutable double qL = scalar(nb[d][0], v), qC = scalar(C, v), qR = scalar(nb[d][1], v);
+                        lohnerTerms(qL, qC, qR, fabs(qL) + 2.0 * fabs(qC) + fabs(qR), eps, num2, den2);
+                    }
+                    e = fmax(e, lohnerValue(num2, den2));
+                }
+            }
+            sensor[C.id] = fmax(sensor[C.id], lohnerOnJumpScale(e, P));
         }
     }
 

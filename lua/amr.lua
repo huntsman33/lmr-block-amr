@@ -11,9 +11,12 @@
 --       run_block_size = {32, 32}, -- optional: run complete groups of same-level leaves as one block of up
 --                                  -- to this size (block_size times a power of two; default: twice
 --                                  -- block_size in transient runs; block_size, no merging, in steady ones)
---       sensor = "pressure_jump",  -- or "density_jump"
+--       sensor = "pressure_jump",  -- or "density_jump", "velocity_jump", "lohner", or several joined by "+"
 --       f_refine = 0.1,            -- refine a block if any cell's sensor exceeds this
 --       f_coarsen = 0.05,          -- coarsen a family if every cell's sensor is below this
+--       lohner = {variables = {"rho", "p"}, refine = 0.8, coarsen = 0.2, filter = 0.01},
+--                                  -- Löhner's error estimator (0 to 1): its variables ("rho", "p", "T",
+--                                  -- "vel", "tv") and its own thresholds; missing entries take these defaults
 --       buffer_blocks = 1,
 --       protect_patches = {},      -- BC groups or types never refined; "wall" means any wall
 --       max_blocks = 100000,
@@ -44,6 +47,7 @@ amr.defaults = {
    sensor = "pressure_jump",
    f_refine = 0.1,
    f_coarsen = 0.05,
+   lohner = {variables = {"rho", "p"}, refine = 0.8, coarsen = 0.2, filter = 0.01},
    regrid_interval = 10,   -- transient runs: steps between regrids (0: none)
    steady_cycles = 0,      -- steady (NK) runs: adaptation cycles in the loop (0: adapt offline with lmr-amr)
    steady_drop = 0.0,      -- steady: also regrid once the relative residual has fallen this much since the last regrid
@@ -57,7 +61,8 @@ amr.defaults = {
    balance = {enabled = true, by_group = true}, -- MPI: spread leaves by cost (cells + coarse-fine work), not by count; with subcycling, group by group
 }
 
-local knownSensors = {pressure_jump = true, density_jump = true, velocity_jump = true}
+local knownSensors = {pressure_jump = true, density_jump = true, velocity_jump = true, lohner = true}
+local lohnerVariables = {rho = true, p = true, T = true, vel = true, tv = true}
 
 -- H1: make config.amr a legal setting.
 if configOptionsHidden and configOptionsHidden.amr == nil then
@@ -73,6 +78,22 @@ local function withDefaults(user)
       end
       t[k] = v
    end
+   return t
+end
+
+-- Löhner settings from the environment, for studies: PREFIX_LOHNER_VARS (e.g. "rho,p,tv"),
+-- PREFIX_LOHNER_REFINE and PREFIX_LOHNER_COARSEN. nil (the defaults) if none is set.
+function amr.lohnerFromEnv(prefix)
+   local vars = os.getenv(prefix .. "_LOHNER_VARS")
+   local r, c = os.getenv(prefix .. "_LOHNER_REFINE"), os.getenv(prefix .. "_LOHNER_COARSEN")
+   if not (vars or r or c) then return nil end
+   local t = {}
+   if vars then
+      t.variables = {}
+      for v in string.gmatch(vars, "[^,]+") do t.variables[#t.variables + 1] = v end
+   end
+   if r then t.refine = tonumber(r) end
+   if c then t.coarsen = tonumber(c) end
    return t
 end
 
@@ -94,6 +115,27 @@ function amr.check(s)
    if not (s.f_coarsen < s.f_refine) then
       error("config.amr: f_coarsen must be below f_refine.")
    end
+   -- Löhner settings: fill in what the job leaves out.
+   local l = {}
+   for k, v in pairs(amr.defaults.lohner) do l[k] = v end
+   for k, v in pairs(s.lohner or {}) do
+      if amr.defaults.lohner[k] == nil then
+         error(string.format("config.amr.lohner: unknown setting '%s'", tostring(k)))
+      end
+      l[k] = v
+   end
+   if type(l.variables) ~= "table" or #l.variables == 0 then
+      error("config.amr.lohner.variables must list at least one variable.")
+   end
+   for _, v in ipairs(l.variables) do
+      if not lohnerVariables[v] then
+         error(string.format('config.amr.lohner.variables: "%s" is not one of rho, p, T, vel, tv.', tostring(v)))
+      end
+   end
+   if not (0 <= l.coarsen and l.coarsen < l.refine and l.refine <= 1) then
+      error("config.amr.lohner: need 0 <= coarsen < refine <= 1.")
+   end
+   s.lohner = l
    local dims = config.dimensions
    local bs = s.block_size
    for d = 1, dims do

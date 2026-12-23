@@ -24,18 +24,57 @@ import lmr.amr.gridinterp;
 import lmr.amr.simfiles;
 import lmr.amr.transfer;
 
-/// The sensors named in config.amr.sensor, e.g. "pressure_jump+velocity_jump": a cell's value is the
-/// largest of theirs, against the same thresholds.
+/// The sensors named in config.amr.sensor, e.g. "pressure_jump+lohner": a cell's value is the largest of
+/// theirs. The jump sensors are compared with f_refine and f_coarsen; the Löhner estimator has its own
+/// thresholds (config.amr.lohner) and is put on the same scale first (lohnerOnJumpScale).
 string[] sensorNames(string spec)
 {
     auto names = spec.split("+").map!(s => s.strip).array;
     foreach (n; names) {
-        if (n != "pressure_jump" && n != "density_jump" && n != "velocity_jump") {
+        if (n != "pressure_jump" && n != "density_jump" && n != "velocity_jump" && n != "lohner") {
             throw new Exception(format("config.amr.sensor: '%s' is not a sensor (pressure_jump, density_jump, " ~
-                                       "velocity_jump, or several joined by '+').", n));
+                                       "velocity_jump, lohner, or several joined by '+').", n));
         }
     }
     return names;
+}
+
+/// The variables the Löhner estimator can take: density, pressure, temperature, each velocity
+/// component, and the first modal temperature of multi-temperature gases.
+immutable string[] lohnerVariableNames = ["rho", "p", "T", "vel", "tv"];
+
+/**
+ * Löhner's error estimator (R. Löhner, Comput. Methods Appl. Mech. Eng. 61, 1987; the form of
+ * PARAMESH and FLASH) along one index line through a cell, with neighbours qL and qR: adds the
+ * squared second difference to num2, and the squared filtered sum of first differences to den2.
+ * scale is the size of the variable over the three cells, |qL| + 2|qC| + |qR| for a scalar; eps
+ * times it filters out ripples that are small against the variable itself.
+ */
+void lohnerTerms(double qL, double qC, double qR, double scale, double eps, ref double num2, ref double den2)
+{
+    immutable double d2 = qR - 2.0 * qC + qL;
+    immutable double den = fabs(qR - qC) + fabs(qC - qL) + eps * scale;
+    num2 += d2 * d2;
+    den2 += den * den;
+}
+
+/// The estimator from the sums over the index directions: sqrt(num2 / den2), between 0 (linear) and 1
+/// (an isolated jump). Mixed derivatives are left out, so only face neighbours are read.
+double lohnerValue(double num2, double den2)
+{
+    return (den2 > 0.0) ? sqrt(num2 / den2) : 0.0;
+}
+
+/**
+ * The Löhner value e on the scale of the jump sensors: a linear map that takes its coarsen threshold
+ * to f_coarsen and its refine threshold to f_refine, so that one set of comparisons serves every
+ * sensor. A cell is then refined if any sensor is above its own refine threshold, and coarsened if
+ * every sensor is below its own coarsen threshold.
+ */
+double lohnerOnJumpScale(double e, const AmrParams P)
+{
+    immutable double m = P.fCoarsen + (e - P.lohnerCoarsen) * (P.fRefine - P.fCoarsen) / (P.lohnerRefine - P.lohnerCoarsen);
+    return fmax(0.0, m);
 }
 
 struct AmrParams {
@@ -47,6 +86,9 @@ struct AmrParams {
     string sensor = "pressure_jump"; // or several joined by "+" (sensorNames)
     double fRefine = 0.1;
     double fCoarsen = 0.05;
+    // The Löhner estimator (sensor "lohner"): its variables, thresholds and noise filter; FLASH's defaults.
+    string[] lohnerVariables = ["rho", "p"];
+    double lohnerRefine = 0.8, lohnerCoarsen = 0.2, lohnerFilter = 0.01;
     int bufferBlocks = 1;
     string[] protectPatches;
     long maxBlocks = 100_000;
@@ -87,6 +129,23 @@ struct AmrParams {
         if ("sensor" in j) sensor = j["sensor"].str;
         if ("f_refine" in j) fRefine = jsonDouble(j["f_refine"]);
         if ("f_coarsen" in j) fCoarsen = jsonDouble(j["f_coarsen"]);
+        if ("lohner" in j && j["lohner"].type == JSONType.object) {
+            auto l = j["lohner"];
+            if ("variables" in l) lohnerVariables = l["variables"].array.map!(v => v.str).array;
+            if ("refine" in l) lohnerRefine = jsonDouble(l["refine"]);
+            if ("coarsen" in l) lohnerCoarsen = jsonDouble(l["coarsen"]);
+            if ("filter" in l) lohnerFilter = jsonDouble(l["filter"]);
+            foreach (v; lohnerVariables) {
+                if (!lohnerVariableNames.canFind(v)) {
+                    throw new Exception(format("config.amr.lohner.variables: '%s' is not one of %s.", v, lohnerVariableNames));
+                }
+            }
+            if (lohnerVariables.length == 0) throw new Exception("config.amr.lohner.variables is empty.");
+            if (!(0.0 <= lohnerCoarsen && lohnerCoarsen < lohnerRefine && lohnerRefine <= 1.0)) {
+                throw new Exception(format("config.amr.lohner: need 0 <= coarsen < refine <= 1 (got %g, %g).",
+                                           lohnerCoarsen, lohnerRefine));
+            }
+        }
         if ("buffer_blocks" in j) bufferBlocks = to!int(j["buffer_blocks"].integer);
         if ("protect_patches" in j) protectPatches = j["protect_patches"].array.map!(v => v.str).array;
         if ("max_blocks" in j) maxBlocks = j["max_blocks"].integer;
@@ -136,6 +195,12 @@ struct AmrParams {
         j["sensor"] = sensor;
         j["f_refine"] = fRefine;
         j["f_coarsen"] = fCoarsen;
+        JSONValue l = parseJSON("{}");
+        l["variables"] = lohnerVariables.dup;
+        l["refine"] = lohnerRefine;
+        l["coarsen"] = lohnerCoarsen;
+        l["filter"] = lohnerFilter;
+        j["lohner"] = l;
         j["buffer_blocks"] = bufferBlocks;
         j["protect_patches"] = protectPatches.dup;
         j["max_blocks"] = maxBlocks;

@@ -24,7 +24,7 @@ import lmr.amr.forest;
 import lmr.amr.simfiles : deepCopy;
 import lmr.amr.transfer;
 import lmr.amr.blocks;
-import lmr.amr.adapt : AmrParams, chooseLeavesFromSensor, allNeighbourLists, carryNeighbours, leafCost, leafCosts, partitionBlocks, partitionBlocksByGroup;
+import lmr.amr.adapt : AmrParams, lohnerTerms, lohnerValue, lohnerOnJumpScale, sensorNames, chooseLeavesFromSensor, allNeighbourLists, carryNeighbours, leafCost, leafCosts, partitionBlocks, partitionBlocksByGroup;
 
 int failures = 0;
 
@@ -453,6 +453,62 @@ void testRunBlocks()
     }
 }
 
+/// Löhner's estimator on 1D profiles (one index direction), the threshold map and the settings.
+void testLohner()
+{
+    double one(double qL, double qC, double qR, double eps = 0.01) {
+        double n2 = 0.0, d2 = 0.0;
+        lohnerTerms(qL, qC, qR, fabs(qL) + 2.0 * fabs(qC) + fabs(qR), eps, n2, d2);
+        return lohnerValue(n2, d2);
+    }
+    check(one(1.0, 2.0, 3.0) == 0.0 && one(5.0, 5.0, 5.0) == 0.0, "a linear or constant profile gives 0");
+    immutable double jump = one(1.0, 1.0, 10.0);
+    check(jump > 0.9 && jump <= 1.0, format("an isolated jump gives nearly 1 (%.3f)", jump));
+    check(one(1.0, 1.0, 10.0, 0.0) == 1.0, "with no filter, an isolated jump gives exactly 1");
+    // Never above 1, whatever the values and in any number of directions.
+    auto rnd = Random(7);
+    double worst = 0.0;
+    foreach (t; 0 .. 20000) {
+        double n2 = 0.0, d2 = 0.0;
+        foreach (d; 0 .. 3) {
+            immutable double a = uniform(-5.0, 5.0, rnd), b = uniform(-5.0, 5.0, rnd), c = uniform(-5.0, 5.0, rnd);
+            lohnerTerms(a, b, c, fabs(a) + 2 * fabs(b) + fabs(c), 0.01, n2, d2);
+        }
+        worst = max(worst, lohnerValue(n2, d2));
+    }
+    check(worst <= 1.0, format("never above 1 (largest of 20000 random stencils %.4f)", worst));
+    // A smooth profile, u = 2 + sin(x) near x = 1: the value falls as the cells shrink (it is a second
+    // difference over first differences, about h |u''| / (2 |u'|)), so smooth regions stop refining.
+    double[] es;
+    foreach (n; [8, 16, 32, 64]) {
+        immutable double h = 1.0 / n;
+        es ~= one(2 + sin(1 - h), 2 + sin(1.0), 2 + sin(1 + h));
+    }
+    bool falls = true;
+    foreach (i; 1 .. es.length) if (!(es[i] < 0.6 * es[i - 1])) falls = false;
+    check(falls && es[0] < 0.2, format("on a smooth profile it falls with the cell size: %(%.4f %)", es));
+    // The map onto the jump sensors' scale.
+    AmrParams P;
+    check(fabs(lohnerOnJumpScale(P.lohnerRefine, P) - P.fRefine) < 1e-15 &&
+          fabs(lohnerOnJumpScale(P.lohnerCoarsen, P) - P.fCoarsen) < 1e-15 && lohnerOnJumpScale(0.0, P) >= 0.0,
+          format("thresholds %g and %g map to f_refine %g and f_coarsen %g", P.lohnerRefine, P.lohnerCoarsen,
+                 P.fRefine, P.fCoarsen));
+    // Settings: a JSON round trip, and bad ones refused.
+    AmrParams Q;
+    Q.updateFromJSON(parseJSON(`{"sensor": "pressure_jump+lohner", "lohner": {"variables": ["rho", "tv"], "refine": 0.7}}`));
+    AmrParams R;
+    R.updateFromJSON(Q.toJSON());
+    check(R.lohnerVariables == ["rho", "tv"] && R.lohnerRefine == 0.7 && R.lohnerCoarsen == 0.2 && R.lohnerFilter == 0.01
+          && sensorNames(R.sensor) == ["pressure_jump", "lohner"], "Löhner settings survive the JSON round trip");
+    bool refused(string js) {
+        AmrParams X;
+        try { X.updateFromJSON(parseJSON(js)); } catch (Exception) { return true; }
+        return false;
+    }
+    check(refused(`{"lohner": {"variables": ["entropy"]}}`) && refused(`{"lohner": {"refine": 0.2, "coarsen": 0.5}}`)
+          && refused(`{"lohner": {"variables": []}}`), "unknown variables and crossed thresholds are refused");
+}
+
 int main()
 {
     testLagrange();
@@ -463,6 +519,7 @@ int main()
     testPartition();
     testFeatureBuffer();
     testRunBlocks();
+    testLohner();
     if (failures > 0) {
         writefln("%d test(s) failed", failures);
         return 1;
