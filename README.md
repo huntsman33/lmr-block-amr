@@ -213,14 +213,17 @@ config.amr = {enabled=true, max_level=2, block_size={8, 8}, f_refine=0.1, f_coar
 config.amr = {..., sensor = "lohner", lohner = {variables = {"rho", "p", "tv"}, refine = 0.8, coarsen = 0.2, filter = 0.01}}
 ```
 
-Löhner's estimator is normalised, so its thresholds carry from case to case: it is near 1 at a
-discontinuity, whatever its strength, and in smooth flow it falls as the cells shrink, so smooth
-regions refine until they are resolved and then stop. Its variables are `rho`, `p`, `T`, `vel` (each
-component) and `tv` (the first modal temperature of a multi-temperature gas). At its default thresholds
-it matches the jump sensors where they were tuned by hand: on the double Mach reflection, the density jump
-at 5% (triple point 9.80° against 9.82°, 0.80% against 0.78% from uniform 384, 6% fewer cells), and on the
-EAST nozzle, with `tv` among its variables, it beats the pressure jump at 3% (vibrational temperature 0.84%
-from uniform 4 against 1.04%; EILMER_PATCH_AMR.md §21). Combined with a jump sensor, each keeps its own
+Löhner's estimator is normalised, so its thresholds carry from case to case: it is near 1 at a sharp
+discontinuity, and in smooth flow it falls as the cells shrink, so smooth regions refine until they are
+resolved and then stop. Its variables are `rho`, `p`, `T`, `vel` (each component) and `tv` (the first
+modal temperature of a multi-temperature gas). At its default thresholds, with no tuning, it gives the
+hand-tuned jump sensors' results on five of the eight stress cases (double Mach, shock tunnel reservoir
+and nozzle, detonation, scramjet inlet, Lehr's sphere) with up to 17% fewer cell-steps, and on the EAST
+nozzle, with `tv` among its variables, it beats the pressure jump at 3% (vibrational temperature 0.84%
+from uniform 4 against 1.04%). It does not refine what is smooth on the coarse mesh: expansion fans, a
+nozzle throat on density and pressure, boundary layers (the flat plate never refines). Weak shocks smeared
+over several cells score 0.3–0.4: Hakkinen's interaction needs `refine = 0.3`, and then matches the tuned
+jump sensor with 18% fewer cell-steps (EILMER_PATCH_AMR.md §21). Combined with a jump sensor, each keeps its own
 thresholds. `lmr-amr adapt` (offline) takes the jump sensors only.
 
 **Checking convergence:** [examples/richardson.py](examples/richardson.py) gives the observed order of

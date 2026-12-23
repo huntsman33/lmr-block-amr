@@ -883,6 +883,69 @@ neighbours are read.
 - under MPI (`tests/lohner`): the forward step with Löhner on 4 ranks chooses the same leaves at every
   regrid and gives every cell bit for bit what shared memory gives.
 
+### Löhner on the other stress cases (2026-12-24)
+
+The six other stress cases of §14, with Löhner at its default thresholds and no tuning. Laptop, shared
+memory; cell-steps, not wall times, compare the runs (`study/lohner`). The jump-sensor runs are those of
+v0.1.0 (`study/defaults`) where they exist, and those of §14 for the flat plate and Hakkinen (run blocks
+change neither result, §19).
+
+| Case | Sensor | Accuracy | Cells at end | Cell-steps |
+|---|---|---|---|---|
+| Shock tunnel, 16 + 3 | pressure jump 5% (tuned) | L1(ρ) in the tube 0.33%; p₅/p₁ 43.46; ṁ 1.015; p₀ 0.996 | 16,704 | 1.73e8 |
+| | **Löhner (ρ, p)** | 0.41% (uniform 64: 0.39%); 43.06; 1.015; 0.992 | 16,128 | 1.44e8 |
+| | Löhner, refine 0.5 | 0.41%; 43.03; 1.014; 0.994 | 18,048 | 1.65e8 |
+| Detonation wave, 64 + 2 | pressure jump 10% | smooth ρ 0.203%, p 0.055%, B 0.266%; angle 45.043° | 20,416 | 1.45e8 |
+| | **Löhner (ρ, p)** | 0.203%, 0.054%, 0.267%; 45.043° | 18,496 | 1.30e8 |
+| Scramjet inlet, 16 + 2 | pressure jump 10% | L1(p) 1.42%; p₀ 0.6108; ṁ 0.9934 | 20,032 | 1.71e8 |
+| | **Löhner (ρ, p)** | 1.42%; 0.6109; 0.9933 | 17,728 | 1.50e8 |
+| Scramjet inlet, 16 + 3 | pressure jump 10% | 0.71%; 0.6176; 0.9968 | 52,096 | 9.16e8 |
+| | **Löhner (ρ, p)** | 0.71%; 0.6176; 0.9966 | 44,608 | 7.85e8 |
+| Lehr's sphere, 32 + 2 | density jump 10% | standoff 0.284 R (spread 0.008); shape 7.2% rms | 19,136 | 3.26e8 |
+| | **Löhner (ρ, p)** | 0.286 R; 7.6% | 18,560 | 3.10e8 |
+| Lehr's sphere, 32 + 3 | density jump 10% | 0.222 R; 1.59% | 45,824 | 1.62e9 |
+| | **Löhner (ρ, p)** | 0.223 R; 1.53% | 46,784 | 1.55e9 |
+| Flat plate, 24 + 2 | velocity jump 2% (tuned) | τ_w +0.36%; q_w 316 W/m²; u 0.47% rms, T 0.39 K rms | 17,664 | 1.34e9 |
+| | Löhner (ρ, p, vel) | never refines: uniform 24 (τ_w +0.90%; q_w 953; 2.44%, 2.84 K) | 2,496 | 3.7e7 |
+| | Löhner, refine 0.3, coarsen 0.1 | τ_w −0.07%; q_w 325; 0.89%, 0.90 K; τ_w jumps 166% between columns; the mesh never settles | 23,040 | 1.75e9 |
+| Hakkinen, 32 + 2 | p + velocity jump 3% (tuned) | separation 37.72 mm, reattachment 58.12 mm; C_f ahead −3.03%; τ_w 0.46% rms from uniform 128 | 29,440 | 1.98e9 |
+| | Löhner (ρ, p, vel) | never refines: uniform 32 (46.14, 51.20 mm; −44.1%) | 2,560 | 3.8e7 |
+| | **Löhner, refine 0.3, coarsen 0.1** | 37.74, 58.21 mm; −2.94%; 1.04% | 24,256 | 1.63e9 |
+
+**Where the defaults work: strong shocks, contacts and flames.** In the shock tunnel's reservoir and
+nozzle, the detonation, the inlet and Lehr's sphere, Löhner at 0.8/0.2 gives the tuned jump sensors'
+results within the runs' own scatter, with 4–17% fewer cell-steps. With the double Mach reflection
+(above), that is five of the eight cases with no tuning at all.
+
+**Where they don't:**
+- **Smooth gradients.** The shock tunnel's expansion fan is nearly linear, so its interior scores close to 0,
+  and the fan stays on levels 0–1 (dx 0.031–0.063 against 0.016). The tube's density error rises from
+  0.33% to 0.41%, all of it in the fan (0.158% against 0.086%). A lower refine threshold (0.5) changes
+  nothing. EAST's throat (above) is the same failure. A gradient sensor sees these; Löhner, by design,
+  does not.
+- **Boundary layers.** Across the plate's layer on its base mesh (7 cells), E is at most 0.39 (velocity)
+  and 0.45 (density), so it never reaches 0.8. By Löhner's measure the profile is resolved; the wall
+  heat flux, at 7.7 times the similarity value, is not. At refine 0.3 the layer refines, but its edge
+  then sits near both thresholds: blocks along the wall keep changing level (4,053 of 7,700 regrids
+  changed the mesh), the wall shear spikes where they do, and the profiles end twice as far from the
+  similarity solution as with the velocity jump, for 31% more cell-steps.
+- **Weak, smeared shocks.** Hakkinen's shocks raise the pressure by about 1.2 each and are spread over
+  3–4 cells of the base mesh. The filter term ε(|q₊| + 2|q| + |q₋|) ≈ 0.04 p is then as large as the
+  differences, and E peaks at 0.28–0.42; without the filter it would reach 1, but so would the
+  free stream's ripples. At refine 0.3 the shocks refine to the finest level (a captured shock stays a
+  few cells wide on every level, so its E doesn't fall) and the result is the tuned jump sensor's, with
+  18% fewer cell-steps.
+
+**So:** "near 1 at any discontinuity" holds for sharp ones only. Löhner's defaults suit flows dominated
+by strong discontinuities; weak shocks need a lower refine threshold (0.3 worked for Hakkinen); smooth
+expansions and wall layers need a jump sensor, alone or joined with Löhner (`"velocity_jump+lohner"`;
+not run).
+
+**Validator fix:** the scramjet inlet's exit plane was the cells at the largest x, which is one column
+only when the exit cells are all on one level. Löhner's 2-level mesh ended with mixed levels there and
+read half the mass flow. The exit is now sampled along a line through the outermost centres; every earlier
+run gives the same values as before.
+
 ### Richardson extrapolation (`examples/richardson.py`)
 
 **What it gives:**
@@ -920,5 +983,6 @@ It follows Celik et al., J. Fluids Eng. 130 (2008), so the two refinement ratios
 - Löhner in `lmr-amr adapt`;
 - the mixed second derivatives (they need corner ghost cells);
 - a Richardson error estimate in the loop (Berger–Oliger style), which would need a coarsened step;
-- Löhner on the other stress cases.
+- Löhner joined with a jump sensor on the shock tunnel, the flat plate and EAST;
+- hysteresis for Löhner's thresholds on wall layers (the plate's mesh never settled at refine 0.3).
 

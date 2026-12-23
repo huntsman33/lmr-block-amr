@@ -36,9 +36,10 @@ config.amr = {
    mode = "block",
    max_level = tonumber(os.getenv("TUNNEL_LEVELS") or "3"),
    block_size = {8, 8},
-   sensor = "pressure_jump",
+   sensor = os.getenv("TUNNEL_SENSOR") or "pressure_jump",
    f_refine = tonumber(os.getenv("TUNNEL_FREFINE") or "0.05"),
    f_coarsen = tonumber(os.getenv("TUNNEL_FCOARSEN") or "0.025"),
+   lohner = require('amr').lohnerFromEnv("TUNNEL"),  -- TUNNEL_SENSOR=lohner: TUNNEL_LOHNER_VARS etc.
    buffer_blocks = 1,
    regrid_interval = 10,
    subcycle = (os.getenv("TUNNEL_SUBCYCLE") or "0") == "1",

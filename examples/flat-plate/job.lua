@@ -40,6 +40,7 @@ config.amr = {
    sensor = os.getenv("PLATE_SENSOR") or "velocity_jump",
    f_refine = tonumber(os.getenv("PLATE_FREFINE") or "0.02"),
    f_coarsen = tonumber(os.getenv("PLATE_FCOARSEN") or "0.01"),
+   lohner = require('amr').lohnerFromEnv("PLATE"),  -- PLATE_SENSOR=lohner: PLATE_LOHNER_VARS etc.
    buffer_blocks = 1,
    regrid_interval = (mode == "transient") and 10 or 0,
    steady_cycles = (mode == "steady") and tonumber(os.getenv("PLATE_CYCLES") or "0") or 0,

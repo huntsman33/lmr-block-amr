@@ -61,15 +61,14 @@ def measure(case):
         r = SOL["regions"][k]
         out["regions"].append((100 * (np.sum(w * p[m]) / pi / r["p"] - 1), 100 * (np.sum(w * M[m]) / r["M"] - 1)))
     out["L1"] = 100 * np.sum(vol * np.abs(p / pi - ex)) / np.sum(vol * ex)
-    # Exit plane: the last column of cells, each with its height from its volume and width.
-    xe = x.max()
-    m = x > xe - 1e-9
-    m = np.isclose(x, xe, atol=1e-6) if m.sum() < 2 else m
-    yy = np.sort(y[m])
-    h = np.gradient(yy) if len(yy) > 1 else np.array([1 - SOL["shoulder"][1]])
-    o = np.argsort(y[m])
-    flux = (rho * u)[m][o] * h
-    p0 = (p * (1 + 0.5 * (G - 1) * M * M) ** (G / (G - 1)))[m][o]
+    # Exit plane: a line through the outermost cell centres, from the shoulder to the cowl, each sample
+    # taking the cell nearest to it (exit cells can be on several levels).
+    ye = np.linspace(SOL["shoulder"][1], 1.0, 4001)
+    ye = 0.5 * (ye[1:] + ye[:-1])
+    c = s.nearest(np.full_like(ye, x.max()), ye)
+    h = np.full(len(ye), (1.0 - SOL["shoulder"][1]) / len(ye))
+    flux = (rho * u)[c] * h
+    p0 = (p * (1 + 0.5 * (G - 1) * M * M) ** (G / (G - 1)))[c]
     p0i = pi * (1 + 0.5 * (G - 1) * 36.0) ** (G / (G - 1))
     out["p0"] = np.sum(flux * p0) / np.sum(flux) / p0i
     out["mass"] = np.sum(flux) / (ri * 6.0 * ai)
