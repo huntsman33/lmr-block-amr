@@ -629,7 +629,16 @@ public:
             auto e = richardson.evaluate();
             foreach (blk; localFluidBlocks) {
                 auto s = boxes[blk.id].sensor;
-                foreach (c; 0 .. s.length) s[c] = fmax(s[c], richardsonOnJumpScale(e[blk.id][c], P));
+                double[] g;
+                if (P.richardsonGate > 0.0) {
+                    g = new double[](s.length);
+                    faceJumps(blk, g, true, true, true);
+                }
+                foreach (c; 0 .. s.length) {
+                    double r = richardsonOnJumpScale(e[blk.id][c], P);
+                    if (g !is null) r = fmin(r, gateOnJumpScale(g[c], P));
+                    s[c] = fmax(s[c], r);
+                }
             }
             mark("richardson");
         }
@@ -1206,7 +1215,6 @@ public:
     /// speed plus sound speed (for shear layers, where pressure hardly changes).
     void liveSensor(FluidBlock blk, double[] sensor)
     {
-        sensor[] = 0.0;
         bool useP, useRho, useV, useLohner;
         foreach (s; sensorNames(P.sensor)) {
             if (s == "pressure_jump") useP = true;
@@ -1214,6 +1222,15 @@ public:
             if (s == "velocity_jump") useV = true;
             if (s == "lohner") useLohner = true;
         }
+        faceJumps(blk, sensor, useP, useRho, useV);
+        if (useLohner) lohnerSensor(blk, sensor);
+    }
+
+    /// The largest jump of the chosen variables between each cell and its face neighbours.
+    void faceJumps(FluidBlock blk, double[] sensor, bool useP, bool useRho, bool useV)
+    {
+        sensor[] = 0.0;
+        if (!(useP || useRho || useV)) return;
         foreach (f; blk.faces) {
             auto L = f.left_cell, R = f.right_cell;
             if (L is null || R is null) continue;
@@ -1234,7 +1251,6 @@ public:
             if (!L.is_ghost) sensor[L.id] = fmax(sensor[L.id], s);
             if (!R.is_ghost) sensor[R.id] = fmax(sensor[R.id], s);
         }
-        if (useLohner) lohnerSensor(blk, sensor);
     }
 
     /**

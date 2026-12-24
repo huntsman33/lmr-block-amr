@@ -64,6 +64,7 @@ config.amr = {
    f_refine = tonumber(os.getenv("DMR_FREFINE") or "0.05"),
    f_coarsen = tonumber(os.getenv("DMR_FCOARSEN") or "0.025"),
    lohner = require('amr').lohnerFromEnv("DMR"),              -- DMR_SENSOR=lohner: DMR_LOHNER_VARS etc.
+   richardson = require('amr').richardsonFromEnv("DMR"),  -- DMR_SENSOR=richardson: DMR_RICHARDSON_TOL etc.
    buffer_blocks = 1,
    regrid_interval = tonumber(os.getenv("DMR_REGRID") or "10"),
    subcycle = (os.getenv("DMR_SUBCYCLE") or "0") == "1",

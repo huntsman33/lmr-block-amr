@@ -40,6 +40,7 @@ config.amr = {
    f_refine = tonumber(os.getenv("TUNNEL_FREFINE") or "0.05"),
    f_coarsen = tonumber(os.getenv("TUNNEL_FCOARSEN") or "0.025"),
    lohner = require('amr').lohnerFromEnv("TUNNEL"),  -- TUNNEL_SENSOR=lohner: TUNNEL_LOHNER_VARS etc.
+   richardson = require('amr').richardsonFromEnv("TUNNEL"),  -- TUNNEL_SENSOR=richardson: TUNNEL_RICHARDSON_TOL etc.
    buffer_blocks = 1,
    regrid_interval = 10,
    subcycle = (os.getenv("TUNNEL_SUBCYCLE") or "0") == "1",

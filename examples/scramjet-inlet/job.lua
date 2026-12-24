@@ -30,6 +30,7 @@ config.amr = {
    f_refine = tonumber(os.getenv("INLET_FREFINE") or "0.1"),
    f_coarsen = tonumber(os.getenv("INLET_FCOARSEN") or "0.05"),
    lohner = require('amr').lohnerFromEnv("INLET"),  -- INLET_SENSOR=lohner: INLET_LOHNER_VARS etc.
+   richardson = require('amr').richardsonFromEnv("INLET"),  -- INLET_SENSOR=richardson: INLET_RICHARDSON_TOL etc.
    buffer_blocks = 1,
    regrid_interval = (mode == "transient") and 10 or 0,
    steady_cycles = (mode == "steady") and cycles or 0,

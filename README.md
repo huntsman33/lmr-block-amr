@@ -208,7 +208,7 @@ config.amr = {enabled=true, max_level=2, block_size={8, 8}, f_refine=0.1, f_coar
 | `pressure_jump` (default), `density_jump` | the largest relative jump to a face neighbour, \|Δq\| / min(q) | `f_refine`, `f_coarsen` |
 | `velocity_jump` | \|ΔV\| over the mean of speed plus sound speed (shear layers) | `f_refine`, `f_coarsen` |
 | `lohner` | Löhner's error estimator, 0 to 1: second differences over filtered first differences, along each index direction, largest over its variables | `lohner.refine`, `lohner.coarsen` (0.8, 0.2) |
-| `richardson` | Richardson's estimate of the local truncation error: the solver's residual on the mesh and on every second grid line, compared | `richardson.tolerance` (4e-5), `richardson.coarsen` (0.5) |
+| `richardson` | Richardson's estimate of the local truncation error: the solver's residual on the mesh and on every second grid line, compared | `richardson.tolerance` (4e-5), `richardson.coarsen` (0.5), `richardson.gate` (0: off) |
 
 ```lua
 config.amr = {..., sensor = "lohner", lohner = {variables = {"rho", "p", "tv"}, refine = 0.8, coarsen = 0.2, filter = 0.01}}
@@ -229,9 +229,13 @@ thresholds. `lmr-amr adapt` (offline) takes the jump sensors only.
 
 The Richardson sensor measures the error itself, viscous terms included, so it sees the wall layers and weak
 shocks that Löhner misses. At one tolerance (4e-5) it reproduces the uniform mesh of the finest cells on
-both the flat plate and Hakkinen's interaction. It also refines errors that don't affect the wanted result: it
-takes 17–19% more cell-steps than the tuned jump sensors there, and about 10% more time per step. Prefer a jump
-sensor where a good threshold is known. It runs in transient runs only, without subcycling, with a `block_size` of 8 or
+all eight stress cases. It also refines errors that don't affect the wanted result: it takes 7–90% more
+cell-steps than the tuned jump sensors (3.6 times as many on the shock tunnel), and 5–20% more time per step. With
+`richardson.gate = 0.02` it counts only where density, pressure or velocity changes by more than 2% between
+neighbouring cells, which halves the tunnel's cell-steps and loses no accuracy. Prefer a jump sensor where a good
+threshold is known. Where none is, a plain 2% jump on all three (`sensor =
+"density_jump+pressure_jump+velocity_jump"`, `f_refine = 0.02`, `f_coarsen = 0.01`) gave the uniform mesh's answer in
+the four cases tried, for about the same work as the gated sensor except on the flat plate (24% less with the gate). It runs in transient runs only, without subcycling, with a `block_size` of 8 or
 more, in shared memory or under MPI with bit-identical results (EILMER_PATCH_AMR.md §22).
 
 **Checking convergence:** [examples/richardson.py](examples/richardson.py) gives the observed order of

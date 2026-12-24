@@ -9,7 +9,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 E=$HERE/../../examples
 STUDY=${STUDY:-$PWD/study}
-D=$STUDY/lohner
+D=$STUDY/test-lohner # deleted and made again: nothing else may live there
 rm -rf "$D"; mkdir -p "$D/shm"
 cd "$D/shm"
 cp "$E"/forward-step/*.lua .
