@@ -938,8 +938,7 @@ results within the runs' own scatter, with 4–17% fewer cell-steps. With the do
 
 **So:** "near 1 at any discontinuity" holds for sharp ones only. Löhner's defaults suit flows dominated
 by strong discontinuities; weak shocks need a lower refine threshold (0.3 worked for Hakkinen); smooth
-expansions and wall layers need a jump sensor, alone or joined with Löhner (`"velocity_jump+lohner"`;
-not run).
+expansions and wall layers need a jump sensor, alone or joined with Löhner (tried on the tunnel in §22).
 
 **Validator fix:** the scramjet inlet's exit plane was the cells at the largest x, which is one column
 only when the exit cells are all on one level. Löhner's 2-level mesh ended with mixed levels there and
@@ -982,7 +981,95 @@ It follows Celik et al., J. Fluids Eng. 130 (2008), so the two refinement ratios
 **Open:**
 - Löhner in `lmr-amr adapt`;
 - the mixed second derivatives (they need corner ghost cells);
-- a Richardson error estimate in the loop (Berger–Oliger style), which would need a coarsened step;
-- Löhner joined with a jump sensor on the shock tunnel, the flat plate and EAST;
+- a Richardson error estimate in the loop: built since, see §22;
+- Löhner joined with a jump sensor on the flat plate and EAST (on the shock tunnel it doesn't help, §22);
 - hysteresis for Löhner's thresholds on wall layers (the plate's mesh never settled at refine 0.3).
 
+## 22. A Richardson sensor from the residual (2026-12-24)
+
+Löhner's estimator misses smooth gradients, wall layers and weak shocks (§21). A Richardson sensor measures
+the error itself: it compares the solver's result on two meshes. This section records the tests that led to
+it, the sensor, and its first two cases. **Outcome:** it is accurate at one tolerance on both cases, but costs more
+than the tuned jump sensors, so it stays an option for cases with no tuned sensor and was not taken further.
+
+### Tests before building
+
+- **Löhner joined with a jump sensor** on the shock tunnel (16 + 3), jump thresholds at their defaults
+  (0.1/0.05): L1(ρ) in the tube 0.381% with `pressure_jump+lohner` (0.378% for the 10% jump alone) and 0.401%
+  with `velocity_jump+lohner`. Neither refines the fan; the tuned 5% jump gives 0.33%.
+- **The total error** (coarse against fine uniform meshes) lies where Löhner is blind, but also in places
+  the validated values don't depend on, such as EAST's outlet and the plate's leading-edge shock.
+- **The local error, in one step**, on the flat plate (24/48): medians 1.4e-4 and 1.1e-4 in the inner and outer
+  halves of the layer, 1.6e-5 along the leading-edge Mach line, 1.5e-6 elsewhere. All cells must
+  share one time step: scaled by their own, the small wall cells lose.
+- **The tunnel's fan** (32/64, t = 1): 1.0e-7 inside the fan, 1.8e-5 and 4.7e-4 at its two kinks. The fan's error
+  is carried there from the kinks, so no local estimate refines its interior; a jump sensor does.
+- **Berger–Oliger** (two fine steps against one coarse) gives the same values within 0.5–1.2×, so the
+  residual form, which needs no trial steps, is enough.
+
+### The sensor (`sensor = "richardson"`, `richardson.d`)
+
+With R(U) the rate of change from the solver's own spatial operator, and I the volume average onto cells twice
+as large,
+
+    tau = R_2h(I U_h) − I R_h(U_h),   value = max over the equations of |tau| dt / scale.
+
+- **Scales:** ρ for mass and species, ρs for momentum, ρs² for energies, with s = |u| + a. dt is the
+  CFL-1 step of the base mesh, the same for every cell and level. Turbulence variables and chemistry
+  are left out.
+- **R_2h** comes from a shadow of the block set: the same leaves and run blocks on every second grid line. It is
+  a second `AmrRuntime`, kept and joined as the run's own blocks are. For each evaluation the core's
+  block lists point at it, then back, so every join and boundary condition works unchanged. No new core hook.
+- **Thresholds:** a leaf's value is the error of the mesh one level coarser; its own is about 2^order
+  smaller. It refines when value > 2^order × `tolerance` and may coarsen when value < `coarsen` × `tolerance`:
+  `richardson = {tolerance = 4e-5, coarsen = 0.5, order = 2}`. It joins with other sensors by `+`.
+- **Scope:** transient runs in shared memory, `block_size` of 8 or more, no subcycling. Other uses are refused.
+- **Cost:** about 10% per step on both cases (300 steps on a fixed mesh, 8 threads, two repeats; including one
+  build of the shadow).
+
+### Flat plate and Hakkinen (base + 2 levels)
+
+Laptop, shared memory. The jump-sensor runs are those of §14 (without run blocks, so compare cell-steps, not wall times).
+
+| Flat plate 24 + 2 | τ_w | q_w (W/m²) | u rms | T rms | τ_w rms from uniform 96 | Cells | Cell-steps |
+|---|---|---|---|---|---|---|---|
+| Uniform 96 | +0.70% | 318 | 0.51% | 0.37 K | – | 39,936 | 3.09e9 |
+| Velocity jump 2% (tuned) | +0.36% | 316 | 0.47% | 0.39 K | 0.47% | 17,664 | 1.34e9 |
+| Richardson 1e-5 | +0.51% | 317 | 0.50% | 0.37 K | 0.09% | 28,416 | 2.20e9 |
+| Richardson 2e-5 | +0.47% | 317 | 0.49% | 0.38 K | 0.12% | 24,576 | 1.90e9 |
+| **Richardson 4e-5** | +0.39% | 316 | 0.49% | 0.37 K | 0.18% | 20,928 | 1.60e9 |
+| Richardson 8e-5 | +1.85% | 292 | 0.88% | 0.65 K | 0.97% | 13,248 | 1.04e9 |
+
+| Hakkinen 32 + 2 | Separation | Reattachment | C_f ahead | τ_w rms from uniform 128 | Cells | Cell-steps |
+|---|---|---|---|---|---|---|
+| Uniform 128 | 37.73 mm | 58.12 mm | −3.07% | – | 40,960 | 2.84e9 |
+| p + velocity jump 3% (tuned) | 37.72 | 58.12 | −3.03% | 0.23% | 29,440 | 1.98e9 |
+| Richardson 1e-5 | 37.72 | 58.12 | −3.07% | 0.18% | 37,312 | 2.54e9 |
+| Richardson 2e-5 | 37.75 | 58.12 | −3.03% | 0.17% | 35,584 | 2.42e9 |
+| **Richardson 4e-5** | 37.74 | 58.12 | −3.06% | 0.21% | 34,240 | 2.32e9 |
+| Richardson 8e-5 | 37.72 | 58.10 | −3.03% | 0.15% | 29,440 | 1.99e9 |
+
+τ_w rms is over 5–97% of the wall length, relative to the uniform run's rms; §21's Hakkinen figures (0.46% for the
+jump sensor) used another measure.
+
+- **Accuracy:** up to 4e-5 every value is the uniform mesh's. At 8e-5 Hakkinen still is, with the tuned
+  sensor's cells, but the plate leaves part of its layer coarse and loses its wall shear and heat flux.
+- **Cost:** at 4e-5, 19% (plate) and 17% (Hakkinen) more cell-steps than the tuned sensors, plus the sensor's
+  own 10%. The plate's extra cells are mostly outside its layer.
+- **Settling:** the plate's mesh changed at 157 of 7,700 regrids at 4e-5 (tuned jump: 10; Löhner at refine 0.3:
+  4,053), Hakkinen's at 1,159 of 6,900 (484; 1,610).
+- **The tolerance was chosen on these two cases.** That it carries to others is not shown.
+
+### Checks
+
+- `tests/richardson`: the sensor's values inside a run equal tau from separate one-step runs on the plate's 24
+  and 48 meshes to 7e-7 (median) and 4e-6 (99%); an adapting run refines the wall.
+- Unit tests: the threshold map, settling under a second-order error, and the settings.
+- With jump sensors, short runs are byte-identical to the build before.
+
+### Open
+
+- the same tolerance on cases it wasn't chosen on (double Mach, EAST, the shock tunnel);
+- MPI, subcycling and steady runs;
+- a cheaper evaluation, taking R_h from the step's own first stage instead of evaluating it again;
+- weighting the error by what it does to the wanted result (adjoint-style), which would drop the leading-edge shock.

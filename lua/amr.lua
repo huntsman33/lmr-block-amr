@@ -11,12 +11,18 @@
 --       run_block_size = {32, 32}, -- optional: run complete groups of same-level leaves as one block of up
 --                                  -- to this size (block_size times a power of two; default: twice
 --                                  -- block_size in transient runs; block_size, no merging, in steady ones)
---       sensor = "pressure_jump",  -- or "density_jump", "velocity_jump", "lohner", or several joined by "+"
+--       sensor = "pressure_jump",  -- or "density_jump", "velocity_jump", "lohner", "richardson",
+                                  -- or several joined by "+"
 --       f_refine = 0.1,            -- refine a block if any cell's sensor exceeds this
 --       f_coarsen = 0.05,          -- coarsen a family if every cell's sensor is below this
 --       lohner = {variables = {"rho", "p"}, refine = 0.8, coarsen = 0.2, filter = 0.01},
 --                                  -- Löhner's error estimator (0 to 1): its variables ("rho", "p", "T",
 --                                  -- "vel", "tv") and its own thresholds; missing entries take these defaults
+--       richardson = {tolerance = 4e-5, coarsen = 0.5, order = 2},
+--                                  -- Richardson's estimate of the local truncation error (transient runs in
+--                                  -- shared memory, block_size >= 8): the error a block may make per step of the
+--                                  -- base mesh, as a share of the local state; a family is coarsened once the
+--                                  -- coarser mesh would make less than coarsen times it
 --       buffer_blocks = 1,
 --       protect_patches = {},      -- BC groups or types never refined; "wall" means any wall
 --       max_blocks = 100000,
@@ -48,6 +54,7 @@ amr.defaults = {
    f_refine = 0.1,
    f_coarsen = 0.05,
    lohner = {variables = {"rho", "p"}, refine = 0.8, coarsen = 0.2, filter = 0.01},
+   richardson = {tolerance = 4.0e-5, coarsen = 0.5, order = 2},
    regrid_interval = 10,   -- transient runs: steps between regrids (0: none)
    steady_cycles = 0,      -- steady (NK) runs: adaptation cycles in the loop (0: adapt offline with lmr-amr)
    steady_drop = 0.0,      -- steady: also regrid once the relative residual has fallen this much since the last regrid
@@ -61,7 +68,7 @@ amr.defaults = {
    balance = {enabled = true, by_group = true}, -- MPI: spread leaves by cost (cells + coarse-fine work), not by count; with subcycling, group by group
 }
 
-local knownSensors = {pressure_jump = true, density_jump = true, velocity_jump = true, lohner = true}
+local knownSensors = {pressure_jump = true, density_jump = true, velocity_jump = true, lohner = true, richardson = true}
 local lohnerVariables = {rho = true, p = true, T = true, vel = true, tv = true}
 
 -- H1: make config.amr a legal setting.
@@ -95,6 +102,14 @@ function amr.lohnerFromEnv(prefix)
    if r then t.refine = tonumber(r) end
    if c then t.coarsen = tonumber(c) end
    return t
+end
+
+-- Richardson settings from the environment, for studies: PREFIX_RICHARDSON_TOL, _COARSEN and _ORDER.
+function amr.richardsonFromEnv(prefix)
+   local t = {tolerance = tonumber(os.getenv(prefix .. "_RICHARDSON_TOL") or ""),
+              coarsen = tonumber(os.getenv(prefix .. "_RICHARDSON_COARSEN") or ""),
+              order = tonumber(os.getenv(prefix .. "_RICHARDSON_ORDER") or "")}
+   return next(t) and t or nil
 end
 
 function amr.settings()
@@ -136,6 +151,28 @@ function amr.check(s)
       error("config.amr.lohner: need 0 <= coarsen < refine <= 1.")
    end
    s.lohner = l
+   -- Richardson settings, the same way.
+   local r = {}
+   for k, v in pairs(amr.defaults.richardson) do r[k] = v end
+   for k, v in pairs(s.richardson or {}) do
+      if amr.defaults.richardson[k] == nil then
+         error(string.format("config.amr.richardson: unknown setting '%s'", tostring(k)))
+      end
+      r[k] = v
+   end
+   if not (r.tolerance > 0 and r.order >= 0 and 0 <= r.coarsen and r.coarsen < 2^r.order) then
+      error("config.amr.richardson: need tolerance > 0, order >= 0 and 0 <= coarsen < 2^order.")
+   end
+   s.richardson = r
+   if string.find("+" .. s.sensor .. "+", "+richardson+", 1, true) then
+      if config.solver_mode == "steady" then error('config.amr: the "richardson" sensor needs a transient run.') end
+      if s.subcycle then error('config.amr: the "richardson" sensor does not work with subcycle = true yet.') end
+      for d = 1, config.dimensions do
+         if (s.block_size[d] or s.block_size[#s.block_size]) < 8 then
+            error('config.amr: the "richardson" sensor needs block_size of at least 8 (its coarse copies hold half).')
+         end
+      end
+   end
    local dims = config.dimensions
    local bs = s.block_size
    for d = 1, dims do

@@ -57,3 +57,9 @@ the filter holds the estimator to 0.28–0.42, and the run is uniform 32. With
 the tuned jump sensor's result: separation 37.74 mm, reattachment 58.21 mm, C_f ahead of the bubble −2.94%,
 wall shear 1.0% rms from uniform 128 (0.5% for the jump sensor), with 24,256 cells against 29,440 and
 1.63e9 cell-steps against 1.98e9. EILMER_PATCH_AMR.md §21.
+
+## Richardson sensor (2026-12-24)
+
+`SWBLI_SENSOR=richardson` (`SWBLI_RICHARDSON_TOL`, default 4e-5) gives separation at 37.74 mm, reattachment at
+58.12 mm and C_f ahead −3.06%, as uniform 128 does (37.73, 58.12, −3.07%), with 34,240 cells and 2.32e9 cell-steps
+(tuned jump sensor: 29,440 cells, 1.98e9). EILMER_PATCH_AMR.md §22.

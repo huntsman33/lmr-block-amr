@@ -25,15 +25,17 @@ import lmr.amr.simfiles;
 import lmr.amr.transfer;
 
 /// The sensors named in config.amr.sensor, e.g. "pressure_jump+lohner": a cell's value is the largest of
-/// theirs. The jump sensors are compared with f_refine and f_coarsen; the Löhner estimator has its own
-/// thresholds (config.amr.lohner) and is put on the same scale first (lohnerOnJumpScale).
+/// theirs. The jump sensors are compared with f_refine and f_coarsen; the Löhner and Richardson estimators
+/// have their own thresholds (config.amr.lohner, config.amr.richardson) and are put on the same scale first
+/// (lohnerOnJumpScale, richardsonOnJumpScale).
 string[] sensorNames(string spec)
 {
     auto names = spec.split("+").map!(s => s.strip).array;
     foreach (n; names) {
-        if (n != "pressure_jump" && n != "density_jump" && n != "velocity_jump" && n != "lohner") {
+        if (n != "pressure_jump" && n != "density_jump" && n != "velocity_jump" && n != "lohner"
+            && n != "richardson") {
             throw new Exception(format("config.amr.sensor: '%s' is not a sensor (pressure_jump, density_jump, " ~
-                                       "velocity_jump, lohner, or several joined by '+').", n));
+                                       "velocity_jump, lohner, richardson, or several joined by '+').", n));
         }
     }
     return names;
@@ -77,6 +79,21 @@ double lohnerOnJumpScale(double e, const AmrParams P)
     return fmax(0.0, m);
 }
 
+/**
+ * The Richardson estimate e on the scale of the jump sensors. On a leaf, e is the local truncation error of
+ * the mesh one level coarser (richardson.d), so the leaf's own error is about e / 2^order. The leaf is
+ * refined when its own error is above the tolerance, e > 2^order * tolerance, which maps to f_refine; its
+ * family may be coarsened when the coarser mesh would do, with a margin: e < coarsen * tolerance, which maps
+ * to f_coarsen. Between the two the leaf is at the right level.
+ */
+double richardsonOnJumpScale(double e, const AmrParams P)
+{
+    immutable double lo = P.richardsonCoarsen * P.richardsonTolerance;
+    immutable double hi = pow(2.0, P.richardsonOrder) * P.richardsonTolerance;
+    immutable double m = P.fCoarsen + (e - lo) * (P.fRefine - P.fCoarsen) / (hi - lo);
+    return fmax(0.0, m);
+}
+
 struct AmrParams {
     int maxLevel = 2;
     int[3] blockSize = [16, 16, 16];
@@ -89,6 +106,9 @@ struct AmrParams {
     // The Löhner estimator (sensor "lohner"): its variables, thresholds and noise filter; FLASH's defaults.
     string[] lohnerVariables = ["rho", "p"];
     double lohnerRefine = 0.8, lohnerCoarsen = 0.2, lohnerFilter = 0.01;
+    // The Richardson estimator (sensor "richardson"): the error a leaf may make per step of the base mesh, as a
+    // share of the local state; the margin for coarsening; and the order the error falls with.
+    double richardsonTolerance = 4.0e-5, richardsonCoarsen = 0.5, richardsonOrder = 2.0;
     int bufferBlocks = 1;
     string[] protectPatches;
     long maxBlocks = 100_000;
@@ -146,6 +166,19 @@ struct AmrParams {
                                            lohnerCoarsen, lohnerRefine));
             }
         }
+        if ("richardson" in j && j["richardson"].type == JSONType.object) {
+            auto r = j["richardson"];
+            if ("tolerance" in r) richardsonTolerance = jsonDouble(r["tolerance"]);
+            if ("coarsen" in r) richardsonCoarsen = jsonDouble(r["coarsen"]);
+            if ("order" in r) richardsonOrder = jsonDouble(r["order"]);
+            if (!(richardsonTolerance > 0.0)) {
+                throw new Exception(format("config.amr.richardson.tolerance must be positive (got %g).", richardsonTolerance));
+            }
+            if (!(richardsonOrder >= 0.0 && 0.0 <= richardsonCoarsen && richardsonCoarsen < pow(2.0, richardsonOrder))) {
+                throw new Exception(format("config.amr.richardson: need order >= 0 and 0 <= coarsen < 2^order (got %g, %g).",
+                                           richardsonOrder, richardsonCoarsen));
+            }
+        }
         if ("buffer_blocks" in j) bufferBlocks = to!int(j["buffer_blocks"].integer);
         if ("protect_patches" in j) protectPatches = j["protect_patches"].array.map!(v => v.str).array;
         if ("max_blocks" in j) maxBlocks = j["max_blocks"].integer;
@@ -201,6 +234,11 @@ struct AmrParams {
         l["coarsen"] = lohnerCoarsen;
         l["filter"] = lohnerFilter;
         j["lohner"] = l;
+        JSONValue r = parseJSON("{}");
+        r["tolerance"] = richardsonTolerance;
+        r["coarsen"] = richardsonCoarsen;
+        r["order"] = richardsonOrder;
+        j["richardson"] = r;
         j["buffer_blocks"] = bufferBlocks;
         j["protect_patches"] = protectPatches.dup;
         j["max_blocks"] = maxBlocks;
