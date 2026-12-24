@@ -33,6 +33,7 @@ config.amr = {
    f_refine = tonumber(os.getenv("ODW_FREFINE") or "0.1"),
    f_coarsen = tonumber(os.getenv("ODW_FCOARSEN") or "0.05"),
    lohner = require('amr').lohnerFromEnv("ODW"),  -- ODW_SENSOR=lohner: ODW_LOHNER_VARS etc.
+   richardson = require('amr').richardsonFromEnv("ODW"),  -- ODW_SENSOR=richardson: ODW_RICHARDSON_TOL etc.
    buffer_blocks = 1,
    regrid_interval = 10,
    subcycle = (os.getenv("ODW_SUBCYCLE") or "0") == "1",

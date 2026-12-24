@@ -94,6 +94,19 @@ double richardsonOnJumpScale(double e, const AmrParams P)
     return fmax(0.0, m);
 }
 
+/**
+ * The gate on the Richardson estimate (config.amr.richardson.gate): the largest relative jump g of density, pressure
+ * or velocity to a face neighbour, on the scale of the jump sensors. The estimate counts only where the flow
+ * changes: its value in a cell is the smaller of its own and this one, so a leaf is refined on its account
+ * only if a cell has g > gate as well, and may be coarsened wherever g < gate / 2 (a smooth gradient's
+ * jump halves with the cell size, so refining does not close the gate again).
+ */
+double gateOnJumpScale(double g, const AmrParams P)
+{
+    immutable double lo = 0.5 * P.richardsonGate;
+    return fmax(0.0, P.fCoarsen + (g - lo) * (P.fRefine - P.fCoarsen) / lo);
+}
+
 struct AmrParams {
     int maxLevel = 2;
     int[3] blockSize = [16, 16, 16];
@@ -109,6 +122,8 @@ struct AmrParams {
     // The Richardson estimator (sensor "richardson"): the error a leaf may make per step of the base mesh, as a
     // share of the local state; the margin for coarsening; and the order the error falls with.
     double richardsonTolerance = 4.0e-5, richardsonCoarsen = 0.5, richardsonOrder = 2.0;
+    // and its gate: it counts only where the flow jumps by more than this between neighbours (0: everywhere).
+    double richardsonGate = 0.0;
     int bufferBlocks = 1;
     string[] protectPatches;
     long maxBlocks = 100_000;
@@ -171,6 +186,10 @@ struct AmrParams {
             if ("tolerance" in r) richardsonTolerance = jsonDouble(r["tolerance"]);
             if ("coarsen" in r) richardsonCoarsen = jsonDouble(r["coarsen"]);
             if ("order" in r) richardsonOrder = jsonDouble(r["order"]);
+            if ("gate" in r) richardsonGate = jsonDouble(r["gate"]);
+            if (!(richardsonGate >= 0.0)) {
+                throw new Exception(format("config.amr.richardson.gate must not be negative (got %g).", richardsonGate));
+            }
             if (!(richardsonTolerance > 0.0)) {
                 throw new Exception(format("config.amr.richardson.tolerance must be positive (got %g).", richardsonTolerance));
             }
@@ -238,6 +257,7 @@ struct AmrParams {
         r["tolerance"] = richardsonTolerance;
         r["coarsen"] = richardsonCoarsen;
         r["order"] = richardsonOrder;
+        r["gate"] = richardsonGate;
         j["richardson"] = r;
         j["buffer_blocks"] = bufferBlocks;
         j["protect_patches"] = protectPatches.dup;

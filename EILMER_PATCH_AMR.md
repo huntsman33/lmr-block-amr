@@ -1074,7 +1074,65 @@ jump sensor) used another measure.
   own 10%. The plate's extra cells are mostly outside its layer.
 - **Settling:** the plate's mesh changed at 157 of 7,700 regrids at 4e-5 (tuned jump: 10; Löhner at refine 0.3:
   4,053), Hakkinen's at 1,159 of 6,900 (484; 1,610).
-- **The tolerance was chosen on these two cases.** That it carries to others is not shown.
+- **The tolerance was chosen on these two cases**; the six others follow.
+
+### The other stress cases (tolerance 4e-5, no gate)
+
+Laptop, shared memory, several runs side by side: compare cell-steps, not wall times (`study/richardson/cases`).
+"Tuned" is each example's own jump sensor.
+
+| Case | Sensor | Accuracy | Cells at end | Cell-steps |
+|---|---|---|---|---|
+| Shock tunnel, 16 + 3 | tuned (p 5%) | L1(ρ) in the tube 0.330% | 16,704 | 1.73e8 |
+| | Richardson | 0.285% (uniform 128: 0.283%) | 158,976 | 6.28e8 |
+| | Richardson, 1.6e-4 | 0.285% | 130,560 | 4.18e8 |
+| Detonation, 64 + 2 | tuned (p 10%) | smooth ρ 0.203% | 20,416 | 1.45e8 |
+| | Richardson | 0.224% (uniform 256: 0.224%) | 31,744 | 2.24e8 |
+| Double Mach, 48 + 2 | tuned (ρ 5%) | L1(ρ) 0.78% from uniform 384 | 45,120 | 5.32e7 |
+| | Richardson | 0.81% | 84,096 | 8.26e7 |
+| EAST, + 2 | tuned (p 3%) | T_v 1.03%, p 0.29% from uniform 4 | 18,240 | 1.34e8 |
+| | Richardson | 0.03%, 0.01% | 29,568 (uniform 30,720) | 2.54e8 |
+| Scramjet inlet, 16 + 2 | tuned (p 10%) | L1(p) 1.42% | 20,032 | 1.71e8 |
+| | Richardson | 1.47% (uniform 64: 1.47%) | 28,864 | 2.28e8 |
+| Lehr's sphere, 32 + 2 | tuned (ρ 10%) | standoff 0.284 R; shape 7.2% rms | 19,136 | 3.26e8 |
+| | Richardson | 0.285 R; 7.3% (uniform 128: 0.287 R; 7.5%) | 20,864 | 3.48e8 |
+| Lehr's sphere, 32 + 3 | tuned (ρ 10%) | 0.222 R; 1.59% | 45,824 | 1.62e9 |
+| | Richardson | 0.224 R; 1.49% | 62,720 | 2.15e9 |
+
+The tolerance carries over: every run is close to the uniform mesh of its finest cells, where there is one
+(double Mach: 0.81% against uniform 192's 0.72%). But it costs 7–263% more cell-steps than the tuned sensors, and only EAST, by refining nearly the whole nozzle, and the tunnel gain accuracy. In the tunnel the
+extra cells are in the nearly uniform gas behind the shock, where weak acoustic ripples give tau of about 1e-4.
+
+### A gated hybrid with Löhner (`richardson.gate`)
+
+**Switching at shocks does not help.** The idea was to leave shocks to Löhner and smooth flow to Richardson, by
+Löhner's E (`study/richardson/hybrid`, both values in every cell of finished runs). Either sensor refines a shock, and
+51–98% of the cells with tau above the tolerance have E < 0.1, depending on the case (over 90% have E < 0.4 on the
+plate and Hakkinen), so the switch changes almost nothing.
+
+**The gate:** the estimate counts only where density, pressure or velocity jumps by more than `gate` between
+neighbouring cells (a leaf may coarsen below half of it). Off by default (`gate = 0`). It was run as
+`sensor = "lohner+richardson"`, `gate = 0.02`, against a plain jump sensor on the same variables and thresholds
+(2%, 1%), both untuned (`study/richardson/gate`):
+
+| Case | Sensor | Accuracy | Cells at end | Cell-steps |
+|---|---|---|---|---|
+| Shock tunnel | gated | L1(ρ) 0.289% | 43,968 | 3.01e8 |
+| | plain 2% jump | 0.288% | 44,544 | 3.05e8 |
+| EAST | gated | T_v 0.04%, p 0.03% | 29,184 | 2.49e8 |
+| | plain 2% jump | 0.01%, 0.01% | 29,376 | 2.50e8 |
+| Flat plate | gated | τ_w +0.31%; u 0.49% rms | 20,544 | 1.56e9 |
+| | plain 2% jump | +0.44%; 0.49% | 27,072 | 2.05e9 |
+| Hakkinen | gated | 37.72, 58.13 mm | 30,400 | 2.07e9 |
+| | plain 2% jump | 37.76, 58.13 mm | 32,320 | 2.21e9 |
+
+- **Against no gate:** 52% fewer cell-steps on the tunnel, 11% on Hakkinen, 2–3% on the plate and EAST, at the same
+  accuracy.
+- **Against the plain jump:** 24% fewer on the plate, 6% on Hakkinen, about 1% or less on the tunnel and EAST. The
+  evaluation costs about 7% per step (one thread; Löhner about 1%), so only the plate gains.
+- **Against the tuned sensors:** 5% (Hakkinen) to 86% (EAST) more cell-steps.
+- **The plain 2% jump on density, pressure and velocity** gives the uniform mesh's answer in all four cases without
+  tuning, and is the simplest choice where no threshold is known.
 
 ### Checks
 
@@ -1082,13 +1140,16 @@ jump sensor) used another measure.
   and 48 meshes to 7e-7 (median) and 4e-6 (99%); an adapting run refines the wall.
 - Bit for bit against shared memory, in leaves, every variable and the sensor's values: the plate on 1, 2 and 4 ranks,
   and Hakkinen on 3 ranks and restarted on 2 (`tests/richardson`). The forward step on 4 ranks (41 regrids, refining
-  and coarsening) and restarted on 2 passed too; that one is not in the test.
-- Unit tests: the threshold map, settling under a second-order error, and the settings.
+  and coarsening) and restarted on 2 passed too; that one is not in the test. With the gate, the plate on 4 ranks and Hakkinen on 3,
+  restarted on 2, pass as well (`PLATE_RICHARDSON_GATE=0.02`, `SWBLI_RICHARDSON_GATE=0.02`).
+- Unit tests: the threshold map, settling under a second-order error with and without the gate, and the settings.
+- Without the gate, a short tunnel run is byte-identical to the build before it, with the jump sensors joined to Löhner
+  and with Richardson joined to the pressure jump.
 - With jump sensors, short runs are byte-identical to the build before.
 
 ### Open
 
-- the same tolerance on cases it wasn't chosen on (double Mach, EAST, the shock tunnel);
 - subcycling and steady runs;
-- a cheaper evaluation, taking R_h from the step's own first stage instead of evaluating it again;
+- a cheaper evaluation, taking R_h from the step's own first stage instead of evaluating it again: the core
+  leaves that rate and the state it belongs to in the cells after a step, so the ~7% could fall to about 2% (an estimate);
 - weighting the error by what it does to the wanted result (adjoint-style), which would drop the leading-edge shock.

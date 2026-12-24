@@ -24,7 +24,7 @@ import lmr.amr.forest;
 import lmr.amr.simfiles : deepCopy;
 import lmr.amr.transfer;
 import lmr.amr.blocks;
-import lmr.amr.adapt : AmrParams, lohnerTerms, lohnerValue, lohnerOnJumpScale, richardsonOnJumpScale, sensorNames, chooseLeavesFromSensor, allNeighbourLists, carryNeighbours, leafCost, leafCosts, partitionBlocks, partitionBlocksByGroup;
+import lmr.amr.adapt : AmrParams, lohnerTerms, lohnerValue, lohnerOnJumpScale, richardsonOnJumpScale, gateOnJumpScale, sensorNames, chooseLeavesFromSensor, allNeighbourLists, carryNeighbours, leafCost, leafCosts, partitionBlocks, partitionBlocksByGroup;
 
 int failures = 0;
 
@@ -509,7 +509,7 @@ void testLohner()
           && refused(`{"lohner": {"variables": []}}`), "unknown variables and crossed thresholds are refused");
 }
 
-/// The Richardson sensor's threshold map and settings.
+/// The Richardson sensor's threshold map, gate and settings.
 void testRichardson()
 {
     AmrParams P;
@@ -527,17 +527,30 @@ void testRichardson()
         if (level > 0 && richardsonOnJumpScale(e, P) < P.fCoarsen) settles = false;
     }
     check(settles, "a leaf refined until its error is below the tolerance is not coarsened again");
+    // Gated: the jump of a smooth gradient halves per level. The leaf stops where either value is small enough, and
+    // is not coarsened again there; without a jump above the gate no error refines it.
+    P.richardsonGate = 0.02;
+    double gated(double e, double g) { return fmin(richardsonOnJumpScale(e, P), gateOnJumpScale(g, P)); }
+    settles = true;
+    foreach (n; 0 .. 100) foreach (m; 0 .. 40) {
+        double e = t * pow(10.0, -2.0 + 0.08 * n), g = P.richardsonGate * pow(10.0, -1.0 + 0.07 * m);
+        int level = 0;
+        while (gated(e, g) > P.fRefine && level < 60) { e /= 4.0; g /= 2.0; ++level; }
+        if (level > 0 && gated(e, g) < P.fCoarsen) settles = false;
+    }
+    check(settles && fabs(gateOnJumpScale(P.richardsonGate, P) - P.fRefine) < 1e-15 && gated(1.0, 0.019) < P.fRefine,
+          "a gated leaf settles too, and no error refines it below the gate");
     AmrParams Q, R;
-    Q.updateFromJSON(parseJSON(`{"sensor": "pressure_jump+richardson", "richardson": {"tolerance": 1e-5, "order": 1}}`));
+    Q.updateFromJSON(parseJSON(`{"sensor": "pressure_jump+richardson", "richardson": {"tolerance": 1e-5, "order": 1, "gate": 0.03}}`));
     R.updateFromJSON(Q.toJSON());
-    check(R.richardsonTolerance == 1e-5 && R.richardsonCoarsen == 0.5 && R.richardsonOrder == 1.0
+    check(R.richardsonTolerance == 1e-5 && R.richardsonCoarsen == 0.5 && R.richardsonOrder == 1.0 && R.richardsonGate == 0.03
           && sensorNames(R.sensor) == ["pressure_jump", "richardson"], "Richardson settings survive the JSON round trip");
     bool refused(string js) {
         AmrParams X;
         try { X.updateFromJSON(parseJSON(js)); } catch (Exception) { return true; }
         return false;
     }
-    check(refused(`{"richardson": {"tolerance": 0}}`) && refused(`{"richardson": {"coarsen": 4}}`)
+    check(refused(`{"richardson": {"tolerance": 0}}`) && refused(`{"richardson": {"coarsen": 4}}`) && refused(`{"richardson": {"gate": -1}}`)
           && !refused(`{"richardson": {"coarsen": 3.9}}`), "a zero tolerance and crossed thresholds are refused");
 }
 

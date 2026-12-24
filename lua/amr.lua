@@ -18,11 +18,13 @@
 --       lohner = {variables = {"rho", "p"}, refine = 0.8, coarsen = 0.2, filter = 0.01},
 --                                  -- Löhner's error estimator (0 to 1): its variables ("rho", "p", "T",
 --                                  -- "vel", "tv") and its own thresholds; missing entries take these defaults
---       richardson = {tolerance = 4e-5, coarsen = 0.5, order = 2},
+--       richardson = {tolerance = 4e-5, coarsen = 0.5, order = 2, gate = 0},
 --                                  -- Richardson's estimate of the local truncation error (transient runs without
 --                                  -- subcycling, block_size >= 8): the error a block may make per step of the
 --                                  -- base mesh, as a share of the local state; a family is coarsened once the
---                                  -- coarser mesh would make less than coarsen times it
+--                                  -- coarser mesh would make less than coarsen times it. With a gate
+--                                  -- (e.g. 0.02) it counts only where density, pressure or velocity change
+--                                  -- by more than that between neighbouring cells
 --       buffer_blocks = 1,
 --       protect_patches = {},      -- BC groups or types never refined; "wall" means any wall
 --       max_blocks = 100000,
@@ -54,7 +56,7 @@ amr.defaults = {
    f_refine = 0.1,
    f_coarsen = 0.05,
    lohner = {variables = {"rho", "p"}, refine = 0.8, coarsen = 0.2, filter = 0.01},
-   richardson = {tolerance = 4.0e-5, coarsen = 0.5, order = 2},
+   richardson = {tolerance = 4.0e-5, coarsen = 0.5, order = 2, gate = 0},
    regrid_interval = 10,   -- transient runs: steps between regrids (0: none)
    steady_cycles = 0,      -- steady (NK) runs: adaptation cycles in the loop (0: adapt offline with lmr-amr)
    steady_drop = 0.0,      -- steady: also regrid once the relative residual has fallen this much since the last regrid
@@ -104,11 +106,12 @@ function amr.lohnerFromEnv(prefix)
    return t
 end
 
--- Richardson settings from the environment, for studies: PREFIX_RICHARDSON_TOL, _COARSEN and _ORDER.
+-- Richardson settings from the environment, for studies: PREFIX_RICHARDSON_TOL, _COARSEN, _ORDER and _GATE.
 function amr.richardsonFromEnv(prefix)
    local t = {tolerance = tonumber(os.getenv(prefix .. "_RICHARDSON_TOL") or ""),
               coarsen = tonumber(os.getenv(prefix .. "_RICHARDSON_COARSEN") or ""),
-              order = tonumber(os.getenv(prefix .. "_RICHARDSON_ORDER") or "")}
+              order = tonumber(os.getenv(prefix .. "_RICHARDSON_ORDER") or ""),
+              gate = tonumber(os.getenv(prefix .. "_RICHARDSON_GATE") or "")}
    return next(t) and t or nil
 end
 
@@ -163,6 +166,7 @@ function amr.check(s)
    if not (r.tolerance > 0 and r.order >= 0 and 0 <= r.coarsen and r.coarsen < 2^r.order) then
       error("config.amr.richardson: need tolerance > 0, order >= 0 and 0 <= coarsen < 2^order.")
    end
+   if not (r.gate >= 0) then error("config.amr.richardson.gate must not be negative.") end
    s.richardson = r
    if string.find("+" .. s.sensor .. "+", "+richardson+", 1, true) then
       if config.solver_mode == "steady" then error('config.amr: the "richardson" sensor needs a transient run.') end
