@@ -368,6 +368,7 @@ public:
     size_t geomJoins, geomJoinsAll; // full-face joins of this rank whose ghost geometry the last regrid copied, of all
     bool geomAll;            // LMR_AMR_GEOM_ALL=1: copy the ghost geometry of every join (for comparison)
     RichardsonSensor richardson; // the "richardson" sensor (null: not in use)
+    AmrRuntime fineRun;          // in its shadow runtime: the runtime of the run itself (else null)
     BCTemplates templates;
     FVCellIO cio;
     string[] vars;
@@ -475,6 +476,7 @@ public:
      */
     this(AmrRuntime main)
     {
+        fineRun = main;
         P = main.P;
         dim = main.dim;
         foreach (d; 0 .. dim) {
@@ -786,9 +788,7 @@ public:
         }
         foreach (b; parallel(mine, 1)) {
             const B = NL.blocks[b];
-            auto g = makeBlockGrid(NF, B, P.gridOrder, format("leaf-%d", b));
-            foreach (f; 0 .. 2 * dim) g.bcTags[f] = blockFaceOnRootBoundary(NF, B, f) ? roots[B.root].grid.bcTags[f] : "";
-            newGrids[b] = g;
+            newGrids[b] = blockGrid(NF, B, format("leaf-%d", b));
             if (keptFrom[b] >= 0) {
                 // The same block, moved from another rank: its state exactly.
                 newData[b] = boxes[keptFrom[b]].data;
@@ -1608,6 +1608,28 @@ public:
         foreach (p; sel) p.exchange_geometry_phase2();
     }
 
+    /// The grid of run block B of NF, with its boundary tags. A shadow's is every second line of the grid of the
+    /// run's own block there (not one interpolated from the coarser base), as its owner has it.
+    StructuredGrid blockGrid(Forest NF, const RunBlock B, string label)
+    {
+        StructuredGrid g;
+        if (fineRun is null) {
+            g = makeBlockGrid(NF, B, P.gridOrder, label);
+        } else {
+            RunBlock FB;
+            FB.root = B.root;
+            FB.level = B.level;
+            foreach (d; 0 .. dim) { FB.lo[d] = 2 * B.lo[d]; FB.nc[d] = 2 * B.nc[d]; }
+            auto fg = makeBlockGrid(fineRun.F, FB, P.gridOrder, label);
+            g = new StructuredGrid(B.nc[0] + 1, B.nc[1] + 1, (dim == 3) ? B.nc[2] + 1 : 1, label);
+            foreach (k; 0 .. g.nkv) foreach (j; 0 .. g.njv) foreach (i; 0 .. g.niv) {
+                g.vertices[g.single_index(i, j, k)] = fg.vertices[fg.single_index(2 * i, 2 * j, 2 * k)];
+            }
+        }
+        foreach (f; 0 .. 2 * dim) g.bcTags[f] = blockFaceOnRootBoundary(NF, B, f) ? roots[B.root].grid.bcTags[f] : "";
+        return g;
+    }
+
     /// The description of another rank's block: only its size (all the core keeps of it).
     JSONValue shellJson(const int[3] nc)
     {
@@ -1637,8 +1659,7 @@ public:
                 next[id] = *p;
                 continue;
             }
-            auto g = makeBlockGrid(NF, B, P.gridOrder, format("leaf-%d", id));
-            foreach (f; 0 .. 2 * dim) g.bcTags[f] = blockFaceOnRootBoundary(NF, B, f) ? roots[B.root].grid.bcTags[f] : "";
+            auto g = blockGrid(NF, B, format("leaf-%d", id));
             auto gname = buildPath(workDir, format("proxy-%06d", id) ~ (GlobalConfig.grid_format == "gziptext" ? ".gz" : ""));
             writeStructuredGrid(g, gname, GlobalConfig.grid_format);
             next[id] = buildProxy(id, shellJson(B.nc), gname);
@@ -1813,7 +1834,6 @@ public:
         if (sensorNames(P.sensor).canFind("richardson")) {
             no(steady, "the richardson sensor in steady runs");
             no(P.subcycle, "the richardson sensor with subcycling");
-            version(mpi_parallel) { no(cfg.mpi_size > 1, "the richardson sensor under MPI"); }
             foreach (d; 0 .. dim) no(bs[d] < 8, "the richardson sensor with block_size below 8");
         }
         foreach (d; 0 .. dim) {

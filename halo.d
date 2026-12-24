@@ -208,6 +208,26 @@ private bool haloReady;
 private size_t fsSize, fluxSize;
 version(mpi_parallel) { private MPI_Comm amrComm; private bool haveComm; }
 
+/// The halo of one block set: its proxies and messages. The Richardson sensor's shadow blocks (richardson.d)
+/// have their own, and swap it with the run's whenever the core's block lists are pointed at them.
+struct AmrHaloState {
+    private SFluidBlock[int] proxies;
+    private Peer[] peers;
+    private bool ready;
+    private size_t fsSize, fluxSize;
+}
+
+AmrHaloState amrHaloState() { return AmrHaloState(proxies, peers, haloReady, fsSize, fluxSize); }
+
+void amrSetHaloState(AmrHaloState h)
+{
+    proxies = h.proxies;
+    peers = h.peers;
+    haloReady = h.ready;
+    fsSize = h.fsSize;
+    fluxSize = h.fluxSize;
+}
+
 enum int fineLayers = 4;   // a coarse ghost layer n averages fine depths 2n and 2n+1
 enum int coarseLayers = 2; // a fine ghost is prolonged from a coarse cell and its inner neighbour
 enum int sameLayers = 2;   // a same-level copy fills two ghost layers

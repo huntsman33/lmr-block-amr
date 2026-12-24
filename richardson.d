@@ -25,7 +25,10 @@
  *          that a value means the same at every level and does not change as finer levels come;
  *   scale  rho for mass and species, rho s for momentum and rho s^2 for energies, s = |u| + a.
  *
- * Scope: transient runs in shared memory, block_size of 8 or more, without subcycling.
+ * Under MPI each shadow block is on the rank of the run's block it covers, so the averages and the
+ * comparison are local; the shadow has its own proxies and messages (halo.d), swapped with the rest.
+ *
+ * Scope: transient runs, block_size of 8 or more, without subcycling.
  */
 
 module lmr.amr.richardson;
@@ -48,6 +51,7 @@ import ntypes.complex;
 import lmr.amr.blocks;
 import lmr.amr.coarsefine : amrLeafEdgeCells;
 import lmr.amr.forest;
+import lmr.amr.halo : AmrHaloState, amrAllreduceMax, amrHaloState, amrSetHaloState, amr_exchange_fluxes;
 import lmr.amr.regrid : AmrRuntime;
 import lmr.block;
 import lmr.fluidblock;
@@ -68,6 +72,7 @@ private struct CoreBlocks {
     LocalConfig[] configs;
     int[] ranks, ids;
     int[3] leafEdge;
+    AmrHaloState halo; // proxies and messages of joins across ranks
 
     static CoreBlocks current()
     {
@@ -80,6 +85,7 @@ private struct CoreBlocks {
         c.ranks = cast(int[]) cfg.mpi_rank_for_block;
         c.ids = cast(int[]) cfg.localFluidBlockIds;
         c.leafEdge = amrLeafEdgeCells;
+        c.halo = amrHaloState();
         return c;
     }
 
@@ -99,6 +105,7 @@ private struct CoreBlocks {
             cfg.localFluidBlockIdsVersion = cfg.localFluidBlockIdsVersion + 1;
         }
         amrLeafEdgeCells = leafEdge;
+        amrSetHaloState(halo);
         // The step's per-block arrays follow the block count (rebuildBlocks resizes them).
         local_dt_allow.length = local.length + localSolidBlocks.length;
         local_cfl_max.length = local.length;
@@ -164,6 +171,7 @@ void evaluateRates()
         });
         eachBC((blk) { blk.applyPostDiffFluxAction(t, gtl, ftl); });
     }
+    amr_exchange_fluxes(gtl); // hook H11: under MPI the joins reflux here
     each((blk) {
         foreach (cell; blk.cells) {
             cell.add_inviscid_source_vector(gtl, blk.omegaz);
@@ -175,7 +183,7 @@ void evaluateRates()
 
 class RichardsonSensor {
 public:
-    double largest;       // the largest value at the last evaluation
+    double largest;       // the largest value at the last evaluation, over all ranks
     double dtRef;         // the time step it was made with
 
     this(AmrRuntime main)
@@ -187,18 +195,22 @@ public:
     }
 
     /**
-     * The estimate in every cell of the run's blocks: value[block id][cell id]. The ghost cells
+     * The estimate in every cell of this rank's blocks: value[block id][cell id]. The ghost cells
      * and face data of the run's blocks are left as after a first stage with the current flow;
-     * the next step sets them again.
+     * the next step sets them again. The cells themselves are left exactly as they were.
      */
     double[][] evaluate()
     {
         auto mine = CoreBlocks.current();
         if (syncedTo != main.nChanges) followMesh(mine);
+        // The core's reconstruction turns the cells' velocities into each face's frame and back in place, which
+        // changes them by round-off: put them back, so that a run with the sensor steps as one without it.
+        saveVelocities();
         evaluateRates();
+        restoreVelocities();
         dtRef = baseTimeStep();
         auto value = new double[][](main.boxes.length);
-        foreach (b, ref v; value) { v = new double[](main.boxes[b].ncells()); v[] = 0.0; }
+        foreach (blk; mine.local) { value[blk.id] = new double[](blk.cells.length); value[blk.id][] = 0.0; }
         {
             shadowBlocks.install();
             scope(exit) mine.install();
@@ -208,6 +220,9 @@ public:
         foreach (blk; parallel(shadowBlocks.local, 1)) compare(blk, value);
         largest = 0.0;
         foreach (v; value) foreach (x; v) largest = fmax(largest, x);
+        auto most = [largest];
+        amrAllreduceMax(most);
+        largest = most[0];
         if (dump) write(value);
         return value;
     }
@@ -222,6 +237,29 @@ private:
     int[][] fineBlk;              // per shadow cell (all its cells are in one leaf, so in one block)
     double[][][] avgRate;         // I R_h(U_h): [b][q][c]
     bool dump;
+    Vector3[][] savedVel, savedB; // the cells' velocities (and magnetic fields) during an evaluation, per local block
+
+    void saveVelocities()
+    {
+        savedVel.length = localFluidBlocks.length;
+        savedB.length = localFluidBlocks.length;
+        foreach (i, blk; parallel(localFluidBlocks, 1)) {
+            savedVel[i].length = blk.cells.length;
+            foreach (c, cell; blk.cells) savedVel[i][c] = cell.fs.vel;
+            version(MHD) {
+                savedB[i].length = blk.cells.length;
+                foreach (c, cell; blk.cells) savedB[i][c] = cell.fs.B;
+            }
+        }
+    }
+
+    void restoreVelocities()
+    {
+        foreach (i, blk; parallel(localFluidBlocks, 1)) {
+            foreach (c, cell; blk.cells) cell.fs.vel = savedVel[i][c];
+            version(MHD) { foreach (c, cell; blk.cells) cell.fs.B = savedB[i][c]; }
+        }
+    }
 
     /// Give the shadow the run's current leaves, and find the cells under each of its cells.
     void followMesh(CoreBlocks mine)
@@ -229,8 +267,12 @@ private:
         immutable int dim = main.dim;
         auto NF = new Forest(shadow.F);
         NF.setLeaves(main.F.leaves.dup);
-        auto NL = chooseRunBlocks(NF, shadow.mergeDepth, true);
+        // The run's own blocks at half the cells, so that block b covers block b on the same rank. Before the first
+        // regrid the run's blocks are the base blocks: then blocks of the level-0 leaves, on their base block's rank.
+        auto NL = main.haveLeaves ? halved(main.lay) : chooseRunBlocks(NF, shadow.mergeDepth, true);
         immutable size_t n = NL.blocks.length;
+        auto newRank = new int[](n);
+        foreach (b, B; NL.blocks) newRank[b] = main.rankOf[main.haveLeaves ? b : cast(size_t) B.root];
         auto keptFrom = new long[](n);
         size_t[BlockKey] currentOfBox;
         if (shadow.haveLeaves) foreach (i, b; shadow.boxes) currentOfBox[BlockKey(b.root, b.level, b.lo, b.nc)] = i;
@@ -254,9 +296,11 @@ private:
         auto newGrids = new StructuredGrid[](n);
         auto newData = new double[][][](n);
         foreach (b; parallel(iota(n), 1)) {
+            if (newRank[b] != main.me) continue;
             const B = NL.blocks[b];
             immutable size_t nc = B.ncells();
-            immutable bool isNew = keptFrom[b] < 0;
+            // New here: it was no block before, or was on another rank.
+            immutable bool isNew = keptFrom[b] < 0 || shadow.rankOf[keptFrom[b]] != main.me;
             fine[b] = new FluidFVCell[](nc * nf);
             fineBlk[b] = new int[](nc);
             avgRate[b] = new double[][](ncq, nc);
@@ -302,14 +346,37 @@ private:
             }
         }
         if (shadowBlocks.global.length) shadowBlocks.install();
+        else amrSetHaloState(AmrHaloState.init);
         amrLeafEdgeCells = 0;
         scope(exit) mine.install();
-        shadow.rebuildBlocks(NF, NL, keptFrom, new int[](n), shadowBlocks.global.dup, newGrids, newData,
+        shadow.rebuildBlocks(NF, NL, keptFrom, newRank, shadowBlocks.global.dup, newGrids, newData,
                              new double[][][](n));
-        shadow.adopt(NF, NL, new int[](n), main.nbrs, null);
+        shadow.adopt(NF, NL, newRank, main.nbrs, null);
         shadowBlocks = CoreBlocks.current();
         if (mine.leafEdge[0] > 0) foreach (d; 0 .. dim) shadowBlocks.leafEdge[d] = shadow.bs[d];
         syncedTo = main.nChanges;
+    }
+
+    /// The layout of the same leaves in blocks of half the cells.
+    static Layout halved(const Layout lay)
+    {
+        auto h = new Layout();
+        h.depth = lay.depth;
+        h.partialSame = lay.partialSame;
+        h.blockOf = lay.blockOf.dup;
+        foreach (B; lay.blocks) {
+            RunBlock H;
+            H.root = B.root;
+            H.level = B.level;
+            H.depth = B.depth;
+            H.leaves = B.leaves.dup;
+            foreach (d; 0 .. 3) {
+                H.lo[d] = B.lo[d] / 2;
+                H.nc[d] = max(1, B.nc[d] / 2); // 1 in inactive directions
+            }
+            h.blocks ~= H;
+        }
+        return h;
     }
 
     /// Shadow block blk: the averages of the run's conserved quantities (decoded) and rates of change.
@@ -377,13 +444,16 @@ private:
             immutable int level = main.haveLeaves ? main.boxes[blk.id].level : 0;
             foreach (cell; blk.cells) dt = fmin(dt, cell.L_min.re * (1 << level) / speed(cell));
         }
-        return dt;
+        auto most = [-dt];
+        amrAllreduceMax(most); // the smallest over all ranks
+        return -most[0];
     }
 
-    /// LMR_AMR_RICHARDSON_DUMP=1: the last estimate as text (x y z level value), for checks.
+    /// LMR_AMR_RICHARDSON_DUMP=1: the last estimate as text (x y z level value), one file per rank, for checks.
     void write(double[][] value)
     {
-        auto f = File(buildPath(lmrCfg.simDir, "amr", "richardson.txt"), "w");
+        auto name = (main.nranks > 1) ? format("richardson-%d.txt", main.me) : "richardson.txt";
+        auto f = File(buildPath(lmrCfg.simDir, "amr", name), "w");
         f.writefln("# step %d time %.8e dt_ref %.8e: x y z level value", SimState.step, SimState.time, dtRef);
         foreach (blk; localFluidBlocks) {
             immutable int level = main.haveLeaves ? main.boxes[blk.id].level : 0;
