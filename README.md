@@ -208,6 +208,7 @@ config.amr = {enabled=true, max_level=2, block_size={8, 8}, f_refine=0.1, f_coar
 | `pressure_jump` (default), `density_jump` | the largest relative jump to a face neighbour, \|Δq\| / min(q) | `f_refine`, `f_coarsen` |
 | `velocity_jump` | \|ΔV\| over the mean of speed plus sound speed (shear layers) | `f_refine`, `f_coarsen` |
 | `lohner` | Löhner's error estimator, 0 to 1: second differences over filtered first differences, along each index direction, largest over its variables | `lohner.refine`, `lohner.coarsen` (0.8, 0.2) |
+| `richardson` | Richardson's estimate of the local truncation error: the solver's residual on the mesh and on every second grid line, compared | `richardson.tolerance` (4e-5), `richardson.coarsen` (0.5) |
 
 ```lua
 config.amr = {..., sensor = "lohner", lohner = {variables = {"rho", "p", "tv"}, refine = 0.8, coarsen = 0.2, filter = 0.01}}
@@ -225,6 +226,13 @@ nozzle throat on density and pressure, boundary layers (the flat plate never ref
 over several cells score 0.3–0.4: Hakkinen's interaction needs `refine = 0.3`, and then matches the tuned
 jump sensor with 18% fewer cell-steps (EILMER_PATCH_AMR.md §21). Combined with a jump sensor, each keeps its own
 thresholds. `lmr-amr adapt` (offline) takes the jump sensors only.
+
+The Richardson sensor measures the error itself, viscous terms included, so it sees the wall layers and weak
+shocks that Löhner misses. At one tolerance (4e-5) it reproduces the uniform mesh of the finest cells on
+both the flat plate and Hakkinen's interaction. It also refines errors that don't affect the wanted result: it
+takes 17–19% more cell-steps than the tuned jump sensors there, and about 10% more time per step. Prefer a jump
+sensor where a good threshold is known. It runs in transient, shared-memory runs only, without subcycling, with a
+`block_size` of 8 or more (EILMER_PATCH_AMR.md §22).
 
 **Checking convergence:** [examples/richardson.py](examples/richardson.py) gives the observed order of
 accuracy, the Richardson-extrapolated value and the grid convergence index (GCI) from three meshes,
@@ -358,12 +366,12 @@ For steady runs on fine structured meshes, set `config.epsilon_van_albada = 1.0e
 | `lmramr.d`, `forest.d`, `gridinterp.d`, `transfer.d`, `simfiles.d` | `lmr-amr` (D) |
 | `adapt.d` | the adaptation core shared by `lmr-amr` and `lmr`: leaf choice, child grids, leaf boundary conditions |
 | `blocks.d` | run blocks: groups of leaves stepped as one block, their grids, joins and costs |
-| `coarsefine.d`, `halo.d`, `regrid.d`, `subcycle.d`, `post.d`, `amr_files.mk` | the AMR runtime compiled into `lmr` (`WITH_AMR=1`): conservative coarse-fine joins, their MPI halo, in-loop regrid and restart, subcycling, and post-processing of adapted snapshots |
+| `coarsefine.d`, `halo.d`, `regrid.d`, `richardson.d`, `subcycle.d`, `post.d`, `amr_files.mk` | the AMR runtime compiled into `lmr` (`WITH_AMR=1`): conservative coarse-fine joins, their MPI halo, in-loop regrid and restart, the Richardson sensor, subcycling, and post-processing of adapted snapshots |
 | `lua/amr.lua` | prep-time module (`config.amr`, curved-boundary data) |
 | `examples/` | wedge, cone and sphere (steady), forward step, Sedov blast, double Mach reflection, shock tunnel, oblique detonation, scramjet inlet, flat plate, shock / boundary-layer interaction, two-temperature nozzle and reacting sphere (transient) validation studies |
 | `amr_test.d` | unit tests (`make test`) |
 | `gpu/` | the GPU spike (Stage E2): a CUDA/OpenMP test program, not part of `lmr` |
-| `tests/` | run tests: curved-boundary snapping, history and loads, base blocks of one leaf, run blocks, the Löhner sensor under MPI |
+| `tests/` | run tests: curved-boundary snapping, history and loads, base blocks of one leaf, run blocks, the Löhner sensor under MPI, the Richardson sensor against separate runs |
 | `patches/` | changes needed in the gdtk core |
 
 In gdtk itself, this directory would sit at `src/lmr/amr`, and `lua/amr.lua` at `src/lmr/lua-modules/amr.lua`.

@@ -88,6 +88,7 @@ import lmr.amr.blocks;
 import lmr.amr.forest;
 import lmr.amr.gridinterp;
 import lmr.amr.halo;
+import lmr.amr.richardson;
 import lmr.amr.simfiles : deepCopy, readFluidFile, readFluidVariables, readJSON, readStructuredGrid, writeJSON,
                           writeStructuredGrid;
 import lmr.amr.transfer;
@@ -366,6 +367,7 @@ public:
     size_t nbrsSearched;     // leaves whose neighbours the last regrid searched again
     size_t geomJoins, geomJoinsAll; // full-face joins of this rank whose ghost geometry the last regrid copied, of all
     bool geomAll;            // LMR_AMR_GEOM_ALL=1: copy the ghost geometry of every join (for comparison)
+    RichardsonSensor richardson; // the "richardson" sensor (null: not in use)
     BCTemplates templates;
     FVCellIO cio;
     string[] vars;
@@ -449,6 +451,7 @@ public:
         amrBarrier();
         workDir = buildPath(workTop, format("rank-%d", me));
         mkdirRecurse(workDir);
+        if (sensorNames(P.sensor).canFind("richardson")) richardson = new RichardsonSensor(this);
         initHistoryPoints();
         if (snapshotStart > 0 && snapshotIsAdapted(snapshotStart)) restore(snapshotStart);
         if (cfg.is_master_task) startRegridLog(snapshotStart);
@@ -463,6 +466,46 @@ public:
                      mergeDepth > 0 ? format(" (run blocks up to %s)", P.runBlockSize[0 .. dim]) : "",
                      P.maxLevel, when, P.sensor, P.fRefine, P.fCoarsen, P.bufferBlocks);
         }
+    }
+
+    /**
+     * The runtime of main's shadow, the block set that the Richardson sensor compares it with (richardson.d):
+     * the same base blocks on every second grid line, and leaves of half the cells, so that leaf (root, level,
+     * idx) is the same place in both. It starts without blocks; rebuildBlocks and adopt make them.
+     */
+    this(AmrRuntime main)
+    {
+        P = main.P;
+        dim = main.dim;
+        foreach (d; 0 .. dim) {
+            bs[d] = main.bs[d] / 2;
+            P.blockSize[d] /= 2;
+            P.runBlockSize[d] /= 2;
+        }
+        mergeDepth = main.mergeDepth;
+        me = main.me;
+        nranks = main.nranks;
+        foreach (m; main.roots) {
+            auto r = new Root();
+            r.id = m.id;
+            r.nc = m.nc;
+            foreach (d; 0 .. dim) r.nc[d] /= 2;
+            r.grid = new StructuredGrid(r.nc[0] + 1, r.nc[1] + 1, (dim == 3) ? r.nc[2] + 1 : 1, m.grid.label);
+            foreach (k; 0 .. r.grid.nkv) foreach (j; 0 .. r.grid.njv) foreach (i; 0 .. r.grid.niv) {
+                r.grid.vertices[r.grid.single_index(i, j, k)] = m.grid.vertices[m.grid.single_index(2 * i, 2 * j, 2 * k)];
+            }
+            r.grid.bcTags = m.grid.bcTags.dup;
+            r.blockJson = deepCopy(m.blockJson);
+            r.gridMeta = parseJSON("{}");
+            roots ~= r;
+        }
+        F = new Forest(dim, P.maxLevel, bs, roots);
+        templates = main.templates;
+        vars = main.vars;
+        cio = main.cio;
+        vi = main.vi;
+        workDir = buildPath(main.workDir, "shadow");
+        mkdirRecurse(workDir);
     }
 
     MonoTime loopStart;
@@ -579,6 +622,15 @@ public:
         foreach (b; boxes) { b.sensor = null; b.data = null; }
         foreach (blk; localFluidBlocks) boxes[blk.id].sensor.length = blk.cells.length;
         foreach (blk; parallel(localFluidBlocks, 1)) liveSensor(blk, boxes[blk.id].sensor);
+        if (richardson !is null) {
+            mark("sensor");
+            auto e = richardson.evaluate();
+            foreach (blk; localFluidBlocks) {
+                auto s = boxes[blk.id].sensor;
+                foreach (c; 0 .. s.length) s[c] = fmax(s[c], richardsonOnJumpScale(e[blk.id][c], P));
+            }
+            mark("richardson");
+        }
         auto sol = new OldSolution(F, boxes);
         // 2. The new leaf set. Each rank evaluates the leaves on its own blocks; with the
         // maxima shared, every rank makes the same choice.
@@ -1725,6 +1777,7 @@ public:
     {
         foreach (v, name; vars) {
             if (name == "pos.x" || name == "pos.y" || name == "pos.z") continue;
+            if (name == "vol" && isNaN(data[v][0])) continue; // keep the volumes worked out from the grid
             foreach (c, cell; blk.cells) cio[cast(FVCell) cell, name] = data[v][c];
         }
         foreach (iface; blk.faces) iface.gvel.clear();
@@ -1757,6 +1810,12 @@ public:
             no(cast(SFluidBlock) globalBlocks[b] is null, "unstructured blocks");
         }
         if (P.joins != "conservative") throw new Exception("In-loop AMR needs config.amr.joins = \"conservative\".");
+        if (sensorNames(P.sensor).canFind("richardson")) {
+            no(steady, "the richardson sensor in steady runs");
+            no(P.subcycle, "the richardson sensor with subcycling");
+            version(mpi_parallel) { no(cfg.mpi_size > 1, "the richardson sensor under MPI"); }
+            foreach (d; 0 .. dim) no(bs[d] < 8, "the richardson sensor with block_size below 8");
+        }
         foreach (d; 0 .. dim) {
             if (bs[d] < 4) throw new Exception("In-loop AMR needs block_size >= 4 in every direction.");
         }

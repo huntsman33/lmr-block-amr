@@ -36,6 +36,7 @@ config.amr = {
    f_refine = tonumber(os.getenv("SWBLI_FREFINE") or "0.03"),
    f_coarsen = tonumber(os.getenv("SWBLI_FCOARSEN") or "0.015"),
    lohner = require('amr').lohnerFromEnv("SWBLI"),  -- SWBLI_SENSOR=lohner: SWBLI_LOHNER_VARS etc.
+   richardson = require('amr').richardsonFromEnv("SWBLI"),  -- SWBLI_SENSOR=richardson: SWBLI_RICHARDSON_TOL etc.
    buffer_blocks = 1,
    regrid_interval = (mode == "transient") and 10 or 0,
    steady_cycles = (mode == "steady") and tonumber(os.getenv("SWBLI_CYCLES") or "0") or 0,

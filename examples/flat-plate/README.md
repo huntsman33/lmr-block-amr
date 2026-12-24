@@ -56,3 +56,10 @@ the layer refines, but blocks along its edge keep changing level (4,053 of 7,700
 the wall shear spikes by up to 166% between columns where they do, and the profiles end twice as far from
 the similarity solution as with `velocity_jump` (u 0.89% rms, T 0.90 K), for 31% more cell-steps. Keep the
 velocity jump for wall layers. EILMER_PATCH_AMR.md §21.
+
+## Richardson sensor (2026-12-24)
+
+`PLATE_SENSOR=richardson` (`PLATE_RICHARDSON_TOL`, default 4e-5) refines the layer to the finest level and settles.
+At 4e-5: τ_w +0.39%, u 0.49% rms and T 0.37 K rms from the similarity solution, 20,928 cells, 1.60e9 cell-steps
+(velocity jump: +0.36%, 0.47%, 0.39 K, 17,664 cells, 1.34e9). The extra cells are mostly outside the layer.
+At 8e-5 part of the layer stays coarse (τ_w +1.85%). EILMER_PATCH_AMR.md §22.

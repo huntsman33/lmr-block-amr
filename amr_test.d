@@ -24,7 +24,7 @@ import lmr.amr.forest;
 import lmr.amr.simfiles : deepCopy;
 import lmr.amr.transfer;
 import lmr.amr.blocks;
-import lmr.amr.adapt : AmrParams, lohnerTerms, lohnerValue, lohnerOnJumpScale, sensorNames, chooseLeavesFromSensor, allNeighbourLists, carryNeighbours, leafCost, leafCosts, partitionBlocks, partitionBlocksByGroup;
+import lmr.amr.adapt : AmrParams, lohnerTerms, lohnerValue, lohnerOnJumpScale, richardsonOnJumpScale, sensorNames, chooseLeavesFromSensor, allNeighbourLists, carryNeighbours, leafCost, leafCosts, partitionBlocks, partitionBlocksByGroup;
 
 int failures = 0;
 
@@ -509,6 +509,38 @@ void testLohner()
           && refused(`{"lohner": {"variables": []}}`), "unknown variables and crossed thresholds are refused");
 }
 
+/// The Richardson sensor's threshold map and settings.
+void testRichardson()
+{
+    AmrParams P;
+    immutable double t = P.richardsonTolerance;
+    check(fabs(richardsonOnJumpScale(4.0 * t, P) - P.fRefine) < 1e-15 &&
+          fabs(richardsonOnJumpScale(P.richardsonCoarsen * t, P) - P.fCoarsen) < 1e-15 && richardsonOnJumpScale(0.0, P) >= 0.0,
+          format("2^order and coarsen times the tolerance map to f_refine %g and f_coarsen %g", P.fRefine, P.fCoarsen));
+    // An error that falls 2^order-fold per level settles: whatever the base error, refining stops at one level,
+    // and that level is neither refined nor coarsened again.
+    bool settles = true;
+    foreach (n; 0 .. 200) {
+        double e = t * pow(10.0, -2.0 + 0.04 * n); // the base mesh's shadow estimate
+        int level = 0;
+        while (richardsonOnJumpScale(e, P) > P.fRefine && level < 60) { e /= 4.0; ++level; }
+        if (level > 0 && richardsonOnJumpScale(e, P) < P.fCoarsen) settles = false;
+    }
+    check(settles, "a leaf refined until its error is below the tolerance is not coarsened again");
+    AmrParams Q, R;
+    Q.updateFromJSON(parseJSON(`{"sensor": "pressure_jump+richardson", "richardson": {"tolerance": 1e-5, "order": 1}}`));
+    R.updateFromJSON(Q.toJSON());
+    check(R.richardsonTolerance == 1e-5 && R.richardsonCoarsen == 0.5 && R.richardsonOrder == 1.0
+          && sensorNames(R.sensor) == ["pressure_jump", "richardson"], "Richardson settings survive the JSON round trip");
+    bool refused(string js) {
+        AmrParams X;
+        try { X.updateFromJSON(parseJSON(js)); } catch (Exception) { return true; }
+        return false;
+    }
+    check(refused(`{"richardson": {"tolerance": 0}}`) && refused(`{"richardson": {"coarsen": 4}}`)
+          && !refused(`{"richardson": {"coarsen": 3.9}}`), "a zero tolerance and crossed thresholds are refused");
+}
+
 int main()
 {
     testLagrange();
@@ -520,6 +552,7 @@ int main()
     testFeatureBuffer();
     testRunBlocks();
     testLohner();
+    testRichardson();
     if (failures > 0) {
         writefln("%d test(s) failed", failures);
         return 1;
