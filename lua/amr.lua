@@ -19,8 +19,8 @@
 --                                  -- Löhner's error estimator (0 to 1): its variables ("rho", "p", "T",
 --                                  -- "vel", "tv") and its own thresholds; missing entries take these defaults
 --       richardson = {tolerance = 4e-5, coarsen = 0.5, order = 2},
---                                  -- Richardson's estimate of the local truncation error (transient runs in
---                                  -- shared memory, block_size >= 8): the error a block may make per step of the
+--                                  -- Richardson's estimate of the local truncation error (transient runs without
+--                                  -- subcycling, block_size >= 8): the error a block may make per step of the
 --                                  -- base mesh, as a share of the local state; a family is coarsened once the
 --                                  -- coarser mesh would make less than coarsen times it
 --       buffer_blocks = 1,

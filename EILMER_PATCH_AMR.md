@@ -1023,9 +1023,25 @@ as large,
 - **Thresholds:** a leaf's value is the error of the mesh one level coarser; its own is about 2^order
   smaller. It refines when value > 2^order × `tolerance` and may coarsen when value < `coarsen` × `tolerance`:
   `richardson = {tolerance = 4e-5, coarsen = 0.5, order = 2}`. It joins with other sensors by `+`.
-- **Scope:** transient runs in shared memory, `block_size` of 8 or more, no subcycling. Other uses are refused.
+- **Scope:** transient runs, in shared memory or under MPI, `block_size` of 8 or more, no subcycling. Other uses
+  are refused.
 - **Cost:** about 10% per step on both cases (300 steps on a fixed mesh, 8 threads, two repeats; including one
   build of the shadow).
+
+### Under MPI
+
+- **Placement:** each shadow block is on the rank of the run's block it covers, so averaging and comparing stay
+  local. The shadow follows the run's layout and partition at every mesh change.
+- **Halo:** the shadow has its own proxies and message plan, swapped with the run's along with the core's block
+  lists. Its proxies take every second line of the run's own grid, as the blocks they stand for do. Fluxes at
+  joins across ranks are exchanged before the rates are taken, as in a step (hook H11).
+- **Reductions:** the reference time step and the largest value are taken over all ranks.
+- **Velocities are put back after each evaluation.** The core's reconstruction turns cell velocities into each
+  face's frame and back in place, which changes them by about 1e-17, so an extra evaluation moved the run at
+  round-off (Hakkinen by 1e-14 after 300 steps, in shared memory too). Saved and restored, a sensor that never
+  refines leaves the run bit for bit as it is without it.
+- **Cost** (laptop, 300 steps on a fixed mesh, two repeats): 5–7% per step on Hakkinen on 3 ranks, 10–22% on the
+  plate on 4 ranks, whose steps are short (3.6 ms) and its timings noisy.
 
 ### Flat plate and Hakkinen (base + 2 levels)
 
@@ -1064,12 +1080,15 @@ jump sensor) used another measure.
 
 - `tests/richardson`: the sensor's values inside a run equal tau from separate one-step runs on the plate's 24
   and 48 meshes to 7e-7 (median) and 4e-6 (99%); an adapting run refines the wall.
+- Bit for bit against shared memory, in leaves, every variable and the sensor's values: the plate on 1, 2 and 4 ranks,
+  and Hakkinen on 3 ranks and restarted on 2 (`tests/richardson`). The forward step on 4 ranks (41 regrids, refining
+  and coarsening) and restarted on 2 passed too; that one is not in the test.
 - Unit tests: the threshold map, settling under a second-order error, and the settings.
 - With jump sensors, short runs are byte-identical to the build before.
 
 ### Open
 
 - the same tolerance on cases it wasn't chosen on (double Mach, EAST, the shock tunnel);
-- MPI, subcycling and steady runs;
+- subcycling and steady runs;
 - a cheaper evaluation, taking R_h from the step's own first stage instead of evaluating it again;
 - weighting the error by what it does to the wanted result (adjoint-style), which would drop the leading-edge shock.

@@ -231,8 +231,8 @@ The Richardson sensor measures the error itself, viscous terms included, so it s
 shocks that Löhner misses. At one tolerance (4e-5) it reproduces the uniform mesh of the finest cells on
 both the flat plate and Hakkinen's interaction. It also refines errors that don't affect the wanted result: it
 takes 17–19% more cell-steps than the tuned jump sensors there, and about 10% more time per step. Prefer a jump
-sensor where a good threshold is known. It runs in transient, shared-memory runs only, without subcycling, with a
-`block_size` of 8 or more (EILMER_PATCH_AMR.md §22).
+sensor where a good threshold is known. It runs in transient runs only, without subcycling, with a `block_size` of 8 or
+more, in shared memory or under MPI with bit-identical results (EILMER_PATCH_AMR.md §22).
 
 **Checking convergence:** [examples/richardson.py](examples/richardson.py) gives the observed order of
 accuracy, the Richardson-extrapolated value and the grid convergence index (GCI) from three meshes,
@@ -371,7 +371,7 @@ For steady runs on fine structured meshes, set `config.epsilon_van_albada = 1.0e
 | `examples/` | wedge, cone and sphere (steady), forward step, Sedov blast, double Mach reflection, shock tunnel, oblique detonation, scramjet inlet, flat plate, shock / boundary-layer interaction, two-temperature nozzle and reacting sphere (transient) validation studies |
 | `amr_test.d` | unit tests (`make test`) |
 | `gpu/` | the GPU spike (Stage E2): a CUDA/OpenMP test program, not part of `lmr` |
-| `tests/` | run tests: curved-boundary snapping, history and loads, base blocks of one leaf, run blocks, the Löhner sensor under MPI, the Richardson sensor against separate runs |
+| `tests/` | run tests: curved-boundary snapping, history and loads, base blocks of one leaf, run blocks, the Löhner sensor under MPI, the Richardson sensor against separate runs and under MPI |
 | `patches/` | changes needed in the gdtk core |
 
 In gdtk itself, this directory would sit at `src/lmr/amr`, and `lua/amr.lua` at `src/lmr/lua-modules/amr.lua`.
