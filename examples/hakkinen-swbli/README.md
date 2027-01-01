@@ -18,6 +18,9 @@ separation point moves from 39.6 to 37.7 mm between 5 and 12 flow lengths, and s
 
 ## Results (2026-12-17; `lmr run`, 20 threads, one run each)
 
+*Wall times here are from the laptop builds of that date, before run blocks; compare them within this table only. Newer ones are in the
+[main README](../../README.md#what-amr-saves).*
+
 | Mesh | Separation (mm) | Reattachment (mm) | C_f ahead of the bubble | Wall pressure, rms | Cells at end | Cell-steps | Wall |
 |---|---|---|---|---|---|---|---|
 | **Experiment** | about 43.1 | 55.8 to 58.3 | | | | | |
@@ -36,8 +39,8 @@ mesh; the experiment gives 1.41 and inviscid theory 1.400.
   friction behind it recovers too slowly. Refining the mesh and running for longer both lengthen it. The solution is also
   not converged: separation moves 1.7 mm from uniform 64 to 128. The cause of the difference was not tested; the
   calculation is two-dimensional, while the wind-tunnel model has a finite span.
-- **AMR hardly pays here.** With 2 levels it takes 1.4× fewer cell-steps and 1.1× less wall time; with 1 level it is slower than
-  uniform 64. The boundary layer and the shocks between them need most of the domain refined, and the base mesh is already
+- **AMR hardly pays here.** With 2 levels it takes 1.4× fewer cell-steps; with 1 level, 1.1× fewer, and it is 5% slower than
+  uniform 64 on 4 ranks (v0.1.0). The boundary layer and the shocks between them need most of the domain refined, and the base mesh is already
   clustered at the plate.
 - **Uniform 32 is too coarse** to hold the boundary layer, so it says nothing about the interaction.
 

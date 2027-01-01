@@ -41,8 +41,7 @@ solution transferred by `lmr-amr` (warm start).
 | **AMR 32 + 2 levels, 8×8 leaves** | **12,032** | 79 + 54 + 74 | **1.35M** | **73 s** | −0.044° | −0.00% | −0.04% | +0.04% | −0.04% |
 
 All pass. Both AMR runs reproduce uniform 128 to the printed digits (R1).
-With 8×8 leaves, AMR uses 2.7× fewer cells, 7.2× fewer cell-steps and 3.0×
-less wall time than uniform 128. (The 8×8 row uses the sensor that also sees
+With 8×8 leaves, AMR uses 2.7× fewer cells and 7.2× fewer cell-steps than uniform 128. (The 8×8 row uses the sensor that also sees
 across block joins; with the in-block sensor only, the final mesh had 11,264
 cells and cost 1.44M cell-steps and 78 s, with the same accuracy. The 16×16
 row predates the cross-block sensor.) The 16×16 leaves refine too coarsely: 47% of

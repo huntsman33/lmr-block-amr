@@ -6,6 +6,9 @@ Plan to bring OpenFOAM-style cell-based AMR (hexRef8 / `dynamicRefineFvMesh`) to
 
 Source facts about Eilmer are from `~/gdtk` at commit `e8d014b5` (`src/lmr`). Facts about OpenFOAM are from v2606 (`src/dynamicMesh/polyTopoChange/polyTopoChange/hexRef8`, `src/dynamicFvMesh/dynamicRefineFvMesh`).
 
+**Status:** the requirements (§1) still hold, but the cell-based design was not built; the block-based one was. The OpenFOAM study's files
+(`cases/`, `templates/`, `PLAN.md`) are not in this repository.
+
 ---
 
 ## 1. What the OpenFOAM study established

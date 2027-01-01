@@ -2,6 +2,23 @@
 
 Companion to `EILMER_AMR_PLAN.md`, which designs cell-based (OpenFOAM hexRef8-style) AMR on `UFluidBlock`. This note looks at patch-based AMR instead. It is aimed at Eilmer's `FluidBlock` architecture and its structured-grid users, kept separate from the core code, with GPU acceleration possible later. It is grounded in a read of `~/gdtk` (commit e8d014b5, `src/lmr`) and in the OpenFOAM study in this repo (PLAN.md Phases 0–5).
 
+**Reading this document.** §1–§8 are the design, written before the code; §9–§22 record what was built and measured, stage by stage, with the
+settings and timings of their dates. For using the package, start with the [README](README.md) and [docs/usage.md](docs/usage.md).
+
+| Stages | Sections |
+|---|---|
+| A: offline steady adaptation | §9 |
+| B: conservative joins, in-loop transient AMR | §10 |
+| C: MPI | §11 |
+| D: in-loop steady AMR, 3D | §12 |
+| E: subcycling, GPU experiment | §13 |
+| F: stress cases | §14 |
+| After F: history and loads, many ranks, speed, run blocks, gdtk update | §15–§20 |
+| Sensors: Löhner, Richardson | §21–§22 |
+
+Two sets of files it refers to are not in this repository: `study/` (the raw output of the runs; `examples/` and `tests/` have the scripts
+for most of them) and the OpenFOAM AMR study (`cases/`, `templates/`, `PLAN.md`).
+
 ## 1. Which "patch-based"?
 
 Block-structured AMR comes in two families (Dubey et al. 2014 survey):

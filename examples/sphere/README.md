@@ -54,7 +54,6 @@ mesh; with Stage A's joins it was 1e-5 to 1e-4.
 
 The base mesh takes 130 NK steps with this lmr build against 104 with Stage A's,
 to the same solution: step counts are not comparable across builds.
-Stage B runs are in `study/stage-b/sphere`.
 
 ## Stage A results (2026-12-15)
 

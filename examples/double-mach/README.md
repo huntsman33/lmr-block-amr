@@ -36,6 +36,9 @@ EILMER_PATCH_AMR.md §21.
 
 ## Results (2026-12-16; `lmr run`, 20 threads, one run each)
 
+*Wall times here are from the laptop builds of that date, before run blocks; compare them within this table only. Newer ones are in the
+[main README](../../README.md#what-amr-saves).*
+
 | Mesh | χ | ρ₂ (theory) | p₂ (theory) | ρ₃ (theory) | ρ diff | Cells at end | Cell-steps | Wall |
 |---|---|---|---|---|---|---|---|---|
 | Uniform 48 | 9.86° | 7.15 (8.22) | 165.5 (195.0) | 8.32 (5.83) | 2.68% | 7,296 | 3.9e6 | 4 s |
@@ -49,5 +52,6 @@ EILMER_PATCH_AMR.md §21.
 Subscripts: 2 behind the reflected shock, 3 behind the stem, all over the state ahead of the incident shock.
 
 - **Each AMR run is as accurate as the uniform mesh of its finest cells**, against theory and against uniform 384.
-- **The saving grows with depth:** 2.1×, 3.7× and 6.6× fewer cell-steps with 1, 2 and 3 levels, and 2.0×, 2.2× and 4.4× less wall time.
+- **The saving grows with depth:** 2.1×, 3.7× and 6.6× fewer cell-steps with 1, 2 and 3 levels; on 4 ranks, 2.5× and 4.5× less
+  wall time with 2 and 3 (v0.1.0).
 - **Below 192 cells per unit** the region between the reflected shock and the slipstream is only a few cells wide where it is sampled, so ρ₂ and p₂ mean little there.
