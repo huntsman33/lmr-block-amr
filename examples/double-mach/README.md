@@ -34,6 +34,12 @@ no tuning) gives what the tuned 5% density jump gives: triple point 9.80° (9.82
 uniform 384 (0.78%), with 42,432 cells against 45,120 and 5.16e7 cell-steps against 5.32e7.
 EILMER_PATCH_AMR.md §21.
 
+![Schlieren and refinement levels at t = 0.2, with close-ups of the triple point](../../docs/img/double-mach-amr.png)
+
+*Base 48 + 3 levels at t = 0.2 (106,752 cells), by [double_mach.py](../../docs/figures/double_mach.py). For the
+[animation](../../docs/img/double-mach-amr.gif), run `DMR_DTPLOT=0.0025 ./run-study.sh amr 3`, then
+[double_mach_anim.py](../../docs/figures/double_mach_anim.py) on `study/amr-L3` (it needs ffmpeg).*
+
 ## Results (2026-12-16; `lmr run`, 20 threads, one run each)
 
 *Wall times here are from the laptop builds of that date, before run blocks; compare them within this table only. Newer ones are in the

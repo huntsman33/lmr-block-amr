@@ -4,10 +4,12 @@
 project. The mesh refines itself around shocks, flames and boundary layers as the flow develops, so a run gives the
 fine-mesh answer with fewer cells.
 
-![Double Mach reflection with block AMR](docs/img/double-mach-amr.png)
+![Double Mach reflection with block AMR, animated](docs/img/double-mach-amr.gif)
 
 *A Mach 10 shock reflecting from a 30° wedge. Top: numerical schlieren. Bottom: the refinement levels. Base 48 cells per
-unit + 3 levels of 8 × 8-cell blocks: 106,752 cells at the end, where the uniform mesh of the same finest cells has 466,944.*
+unit + 3 levels of 8 × 8-cell blocks: 106,944 cells at the end, where the uniform mesh of the same finest cells has 466,944.
+A [still with close-ups](examples/double-mach/README.md) is on the case's page; [double_mach_anim.py](docs/figures/double_mach_anim.py) makes the
+animation.*
 
 - **Transient and steady runs**, 2D and 3D, in shared memory or under MPI with bit-identical results.
 - **Inviscid, viscous, reacting and two-temperature flow**, checked against theory, experiments or fine uniform meshes in
