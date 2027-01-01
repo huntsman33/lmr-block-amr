@@ -14,7 +14,7 @@ gpu/amr-gpu-*
 *.so
 __pycache__/
 
-# Figure outputs: only the images the READMEs use (and savings.csv) are committed.
+# Figure outputs: only the images the READMEs use (and their .csv) are committed.
 docs/img/*.pdf
 docs/img/*.mp4
 docs/img/*.caption.txt

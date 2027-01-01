@@ -96,7 +96,7 @@ def main(whole, outdir, tag):
     ax.set_axisbelow(True)
     ax.set_xlabel("Saving against the uniform mesh of the finest cells (log scale; 1× = no saving)")
     ranks = sorted({r["ranks"] for r in rows})
-    ax.set_title("AMR against the uniform mesh of its finest cells: same validated results", loc="left")
+    ax.set_title("AMR against the uniform mesh of its finest cells", loc="left")
     ax.legend(loc="lower right", ncol=2)
     fig.tight_layout()
     written = style.save(fig, "savings", outdir)
