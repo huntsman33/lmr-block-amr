@@ -91,6 +91,7 @@ import lmr.amr.halo;
 import lmr.amr.richardson;
 import lmr.amr.simfiles : deepCopy, readFluidFile, readFluidVariables, readJSON, readStructuredGrid, writeJSON,
                           writeStructuredGrid;
+import lmr.amr.startstate;
 import lmr.amr.transfer;
 
 import lmr.bc;
@@ -373,6 +374,7 @@ public:
     FVCellIO cio;
     string[] vars;
     VarIndex vi;
+    StartStates start;       // the initial state at the refined levels (null: not in use; §23)
     string workDir;
     size_t nRegrids, nChanges, nCreated, nDropped;
     double secondsInRegrid = 0.0;
@@ -454,6 +456,10 @@ public:
         mkdirRecurse(workDir);
         if (sensorNames(P.sensor).canFind("richardson")) richardson = new RichardsonSensor(this);
         initHistoryPoints();
+        if (snapshotStart == 0 && !steady && P.exactStart) {
+            start = new StartStates(lmrCfg.simDir, cfg.field_format, vars, F);
+            if (start.length == 0) start = null;
+        }
         if (snapshotStart > 0 && snapshotIsAdapted(snapshotStart)) restore(snapshotStart);
         if (cfg.is_master_task) startRegridLog(snapshotStart);
         if (cfg.is_master_task) {
@@ -908,8 +914,14 @@ public:
             } else {
                 TransferStats ts;
                 auto lg = makeLeafGrid(NF, L, P.gridOrder, "leaf");
-                auto ld = transferToLeaf(NF, sol, L, lg, vars, vi, P.transfer == "linear",
-                                         GlobalConfig.axisymmetric, GlobalConfig.true_centroids, ts);
+                double[][] ld = null;
+                if (start !is null && SimState.step == 0) {
+                    ld = start.leaf(NF, L, lg, vi, GlobalConfig.axisymmetric, GlobalConfig.true_centroids);
+                }
+                if (ld is null) {
+                    ld = transferToLeaf(NF, sol, L, lg, vars, vi, P.transfer == "linear",
+                                        GlobalConfig.axisymmetric, GlobalConfig.true_centroids, ts);
+                }
                 foreach (k; 0 .. bs[2]) foreach (j; 0 .. bs[1]) foreach (i; 0 .. bs[0]) {
                     immutable size_t src = i + bs[0] * (j + cast(size_t) bs[1] * k), dst = at(i, j, k);
                     foreach (v; 0 .. vars.length) data[v][dst] = ld[v][src];

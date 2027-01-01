@@ -129,6 +129,8 @@ struct AmrParams {
     long maxBlocks = 100_000;
     int gridOrder = 3;
     string transfer = "linear";
+    // Transient runs: the first refined mesh takes its state from the initial function, evaluated by prep (startstate.d).
+    bool exactStart = true;
     string joins = "conservative";
     int regridInterval = 10; // steps between in-loop regrids (transient runs); 0: none
     // Steady (Newton-Krylov) runs: adaptation cycles in the loop (0: adapt offline with lmr-amr).
@@ -203,6 +205,7 @@ struct AmrParams {
         if ("max_blocks" in j) maxBlocks = j["max_blocks"].integer;
         if ("grid_order" in j) gridOrder = to!int(j["grid_order"].integer);
         if ("transfer" in j) transfer = j["transfer"].str;
+        if ("exact_start" in j) exactStart = j["exact_start"].type == JSONType.true_;
         if ("joins" in j) joins = j["joins"].str;
         if ("regrid_interval" in j) regridInterval = to!int(j["regrid_interval"].integer);
         if ("steady_cycles" in j) steadyCycles = to!int(j["steady_cycles"].integer);
@@ -245,6 +248,7 @@ struct AmrParams {
         j["block_size"] = blockSize.dup;
         if (runBlockSize[0] > 0) j["run_block_size"] = runBlockSize.dup;
         j["sensor"] = sensor;
+        j["exact_start"] = exactStart;
         j["f_refine"] = fRefine;
         j["f_coarsen"] = fCoarsen;
         JSONValue l = parseJSON("{}");

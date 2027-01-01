@@ -21,10 +21,11 @@ import std.json;
 
 import lmr.amr.gridinterp;
 import lmr.amr.forest;
-import lmr.amr.simfiles : deepCopy;
+import lmr.amr.simfiles : deepCopy, writeFluidFile;
+import lmr.amr.startstate;
 import lmr.amr.transfer;
 import lmr.amr.blocks;
-import lmr.amr.adapt : AmrParams, lohnerTerms, lohnerValue, lohnerOnJumpScale, richardsonOnJumpScale, gateOnJumpScale, sensorNames, chooseLeavesFromSensor, allNeighbourLists, carryNeighbours, leafCost, leafCosts, partitionBlocks, partitionBlocksByGroup;
+import lmr.amr.adapt : AmrParams, makeLeafGrid, lohnerTerms, lohnerValue, lohnerOnJumpScale, richardsonOnJumpScale, gateOnJumpScale, sensorNames, chooseLeavesFromSensor, allNeighbourLists, carryNeighbours, leafCost, leafCosts, partitionBlocks, partitionBlocksByGroup;
 
 int failures = 0;
 
@@ -554,6 +555,64 @@ void testRichardson()
           && !refused(`{"richardson": {"coarsen": 3.9}}`), "a zero tolerance and crossed thresholds are refused");
 }
 
+/// The initial state at the refined levels (startstate.d): each child takes its own part of the box that prep wrote.
+void testStartStates()
+{
+    import std.file, std.path, std.process : thisProcessID;
+    writeln("Start states:");
+    auto sim = buildPath(tempDir(), format("amr-test-start-%d", thisProcessID));
+    scope(exit) if (exists(sim)) rmdirRecurse(sim);
+    foreach (dim; 2 .. 4) {
+        if (exists(sim)) rmdirRecurse(sim);
+        auto r = new Root();
+        r.id = 0;
+        r.nc = [8, 12, (dim == 3) ? 8 : 1];
+        r.grid = new StructuredGrid(9, 13, (dim == 3) ? 9 : 1, "box");
+        foreach (k; 0 .. r.grid.nkv) foreach (j; 0 .. 13) foreach (i; 0 .. 9) {
+            r.grid.vertices[r.grid.single_index(i, j, k)] = Vector3(i, j, k);
+        }
+        int[3] bs = [4, 4, (dim == 3) ? 4 : 1];
+        auto F = new Forest(dim, 2, bs, [r]);
+        string[] vars = ["pos.x", "pos.y"] ~ ((dim == 3) ? ["pos.z"] : []) ~ ["vol", "rho", "p"];
+        // The children of level-1 leaf (3, 4, 1): a box of 8 cells a side at level 2; rho says where each cell is.
+        immutable long[3] parent = [3, 4, (dim == 3) ? 1 : 0];
+        immutable int nk = (dim == 3) ? 8 : 1;
+        auto box = new double[][](vars.length, 64 * nk);
+        foreach (row; box) row[] = -1.0; // the geometry must come from the grid
+        double mark(double x, double y, double z) { return 1.0 + x + 100.0 * y + 1.0e4 * z; }
+        foreach (k; 0 .. nk) foreach (j; 0 .. 8) foreach (i; 0 .. 8) {
+            box[$ - 2][i + 8 * (j + 8 * k)] = mark(3 * 2 + (i + 0.5) / 4, 4 * 2 + (j + 0.5) / 4, (dim == 3) ? 2 + (k + 0.5) / 4 : 0.0);
+        }
+        auto dir = buildPath(sim, "amr", "start", "root-0000");
+        mkdirRecurse(dir);
+        mkdirRecurse(buildPath(sim, "snapshots"));
+        std.file.write(buildPath(sim, "snapshots", "fluid.metadata"), "variables:\n" ~ vars.map!(v => " - " ~ v ~ "\n").join());
+        std.file.write(buildPath(dir, "boxes.json"), format(`{"block_size": %s, "boxes": [[1, %d, %d, %d]]}`, bs, parent[0], parent[1], parent[2]));
+        writeFluidFile(buildPath(dir, "box-000000"), "rawbinary", box);
+        auto S = new StartStates(sim, "rawbinary", vars, F);
+        auto vi = VarIndex(vars);
+        bool right = S.length == 1;
+        foreach (c; 0 .. (dim == 3) ? 8 : 4) {
+            Leaf L = Leaf(0, 2, [2 * parent[0] + c % 2, 2 * parent[1] + (c / 2) % 2, 2 * parent[2] + c / 4]);
+            auto d = S.leaf(F, L, makeLeafGrid(F, L, 3, "leaf"), vi, false, false);
+            if (d is null) { right = false; continue; }
+            foreach (i; 0 .. F.cellsPerLeaf()) {
+                immutable double z = (dim == 3) ? d[vi.pos[2]][i] : 0.0;
+                if (fabs(d[vi.rho][i] - mark(d[vi.pos[0]][i], d[vi.pos[1]][i], z)) > 1e-9) right = false;
+                if (fabs(d[vi.vol][i] - pow(0.25, dim)) > 1e-12) right = false;
+            }
+        }
+        Leaf other = Leaf(0, 2, [0, 0, 0]), coarse = Leaf(0, 0, [0, 0, 0]);
+        right = right && S.leaf(F, other, makeLeafGrid(F, other, 3, "leaf"), vi, false, false) is null
+            && S.leaf(F, coarse, makeLeafGrid(F, coarse, 3, "leaf"), vi, false, false) is null;
+        check(right, format("%dD: every child finds its own cells, and no other leaf finds any", dim));
+        bool refused = false;
+        bs[0] = 8; bs[1] = 4;
+        try { new StartStates(sim, "rawbinary", vars, new Forest(dim, 2, bs, [r])); } catch (Exception) { refused = true; }
+        check(refused, format("%dD: states for another block_size are refused", dim));
+    }
+}
+
 int main()
 {
     testLagrange();
@@ -566,6 +625,7 @@ int main()
     testRunBlocks();
     testLohner();
     testRichardson();
+    testStartStates();
     if (failures > 0) {
         writefln("%d test(s) failed", failures);
         return 1;
