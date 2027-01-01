@@ -1,8 +1,8 @@
 # lmr-block-amr
 
 **Adaptive mesh refinement (AMR) for [Eilmer 5](https://github.com/gdtk-uq/gdtk)**, the compressible-flow solver `lmr` of the gdtk
-project. The mesh refines itself around shocks, flames and boundary layers as the flow develops, so a run gives the
-fine-mesh answer with fewer cells.
+project. The mesh refines itself around shocks, flames and boundary layers as the flow develops, so a run comes
+close to the fine-mesh answer with fewer cells.
 
 ![Double Mach reflection with block AMR, animated](docs/img/double-mach-amr.gif)
 
@@ -21,7 +21,10 @@ This is an independent add-on. It is not part of gdtk, and needs a few [patches]
 
 ## What AMR saves
 
-Each case against the uniform mesh of its finest cells, both giving the same validated results.
+Each case against the uniform mesh of its finest cells. AMR comes close to that mesh's results, but not always all the way, so the
+saving at equal accuracy can be smaller. It has been measured only for the double Mach reflection, against a mesh twice as fine: with 3 levels the density error is
+0.63%, against 0.50% for uniform 384, and a uniform mesh with AMR's error would take
+[3.3× the cell-steps, not 6.5×](examples/double-mach/README.md#error-against-cost).
 
 ![AMR savings against uniform meshes](docs/img/savings.png)
 
