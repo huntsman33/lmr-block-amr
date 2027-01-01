@@ -28,6 +28,9 @@ Times are in half-heights over a₁.
 
 ## Results (2026-12-16; `lmr run`, 20 threads, one run each)
 
+*Wall times here are from the laptop builds of that date, before run blocks; compare them within this table only. Newer ones are in the
+[main README](../../README.md#what-amr-saves).*
+
 | Mesh | Mₛ | ρ₂/ρ₁ | L1(ρ) in tube | p₅/p₁ | Reflected shock | ṁ/theory | p₀/theory | Peak cells | Cell-steps | Wall |
 |---|---|---|---|---|---|---|---|---|---|---|
 | Theory | 3.000 | 3.8571 | – | 42.93 | 0.928 | 1 | 1 | | | |
@@ -40,7 +43,7 @@ Times are in half-heights over a₁.
 | **AMR, 3 levels** | 3.000 | 3.857 | 0.33% | 43.46 | 0.914 | 1.015 | 0.996 | 39,936 | 1.7e8 | 199 s |
 
 - **The incident shock is exact** to 0.1% from 32 cells on, with or without AMR.
-- **AMR follows the uniform mesh of its finest cells**, with 2.2×, 4.3× and 8.1× fewer cell-steps (1, 2, 3 levels) and up to 4.6× less wall time.
+- **AMR follows the uniform mesh of its finest cells**, with 2.2×, 4.3× and 8.1× fewer cell-steps (1, 2, 3 levels) and 5.9× less wall time with 3 on 4 ranks (v0.1.0).
 - **The reservoir settles within about 1% of the one-dimensional theory** on every mesh, and does not move towards it as the mesh is
   refined: waves still cross the two-dimensional reservoir at t = 4–5 (p₅ varies by 1.4–4% between the snapshots averaged).
 

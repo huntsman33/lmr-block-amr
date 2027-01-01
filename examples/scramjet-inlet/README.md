@@ -23,6 +23,9 @@ stream. The sensor is `pressure_jump`.
 
 ## Results (2026-12-17; `lmr run`, 20 threads, one run each)
 
+*Wall times here are from the laptop builds of that date, before run blocks; compare them within this table only. Newer ones are in the
+[main README](../../README.md#what-amr-saves).*
+
 Errors against theory:
 
 | Mesh | Ramp 1: p | M | Ramp 2: p | M | Isolator: p | M | L1(p) | p₀ | ṁ | Cells at end | Cell-steps | Wall |
@@ -35,7 +38,8 @@ Errors against theory:
 | **AMR, 3 levels** | −0.01% | −0.08% | −0.01% | −0.18% | 0.17% | −0.29% | 0.71% | 0.6176 | 0.9967 | 52,096 | 9.2e8 | 932 s |
 
 - **AMR is as accurate as the uniform mesh of its finest cells** in every region.
-- **The saving is modest:** 1.7× and 2.5× fewer cell-steps, and 1.3× and 1.7× less wall time, with 2 and 3 levels.
+- **The saving is modest:** 1.7× and 2.5× fewer cell-steps with 2 and 3 levels, and 1.9× less wall time with 3 on 4
+  ranks (v0.1.0).
   The shocks cross most of this narrow inlet, so the 3-level mesh still ends with 37% of uniform 128's cells.
 - **All errors fall with the cell size** towards the exact solution, at first order for L1(p).
 

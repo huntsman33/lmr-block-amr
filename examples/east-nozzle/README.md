@@ -14,6 +14,9 @@ does not dissociate in this model.
 
 ## Results (2026-12-17; `lmr run`, 20 threads, one run each)
 
+*Wall times here are from the laptop builds of that date, before run blocks; compare them within this table only. Newer ones are in the
+[main README](../../README.md#what-amr-saves).*
+
 Means over 160 to 200 µs. "Measured" is the difference in T_v/T_0 from the measurements, with the run's own reservoir temperature
 as T_0; "uniform 4" is the mean difference along the axis from the finest uniform mesh.
 
@@ -35,7 +38,7 @@ as T_0; "uniform 4" is the mean difference along the axis from the finest unifor
   but the coarsest. With the theory's 5,948 K as T_0 the runs sit lower: uniform 4 by 0.019 on average and AMR with 2 levels by 0.027, with
   7 of 15 points inside the error bars for both.
 - **AMR with 2 levels** lies between uniform 2 and uniform 4 in T_v, and within 0.3% of uniform 4 in pressure, with 2.9× fewer
-  cell-steps and 2.5× less wall time than uniform 4.
+  cell-steps than uniform 4, and 2.5× less wall time on 4 ranks (v0.1.0).
 - **The threshold matters here.** The throat flow is a smooth expansion, so the usual 10% pressure jump never refines it, and the
   vibrational temperature is set there. With 0.1, two levels were little better than uniform 2. The default is now 0.03 (0.015 to
   coarsen), which refines the throat by one level and the nozzle behind it by two.

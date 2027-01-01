@@ -17,3 +17,6 @@ __pycache__/
 # Figure outputs: only the PNGs the README uses (and savings.csv) are committed.
 docs/img/*.pdf
 docs/img/*.caption.txt
+
+# Editor settings.
+.vscode/

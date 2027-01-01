@@ -33,6 +33,9 @@ cell so that it never runs along cell faces):
 
 ## Results (2026-12-15; wall times measured again on 2026-12-16)
 
+*Wall times here are from the laptop builds of that date, before run blocks; compare them within this table only. Newer ones are in the
+[main README](../../README.md#what-amr-saves).*
+
 Shared memory, 20 threads, one run at a time. Exact R = 0.7827 at t = 0.5. Wall
 times are the mean of two runs that agree within 4%, except for 8³ leaves and
 uniform 128 (one run each).
@@ -53,15 +56,14 @@ Every run conserves energy to round-off (|dE| ≤ 1.4e-11 of E/8), including the
 regrids and the coarse-fine joins.
 
 - **One level reproduces uniform 64:** the same shock radius, roundness, peak
-  and L1 density, with half the cells, 4.8× fewer cell-steps and 2.9× less wall
-  time. It takes fewer steps than uniform 64 (586 against 680): the hot core,
+  and L1 density, with half the cells, 4.8× fewer cell-steps (3.4× less wall time on
+  4 ranks, v0.1.0). It takes fewer steps than uniform 64 (586 against 680): the hot core,
   where the sound speed is highest, is left coarse, and it sets the global step.
   The L1 pressure error is higher (6.6% against 4.8%), but that norm is
   dominated by the shock foot, where the exact pressure is p0 = 1e-3 and any
   smearing ahead of R counts in full.
 - **Two levels reproduce uniform 128** with a quarter of its cells at the end,
-  16.5× fewer cell-steps and about 9–11× less wall time (250 s against
-  2,806 s as run, or about 2,200 s at uniform 128's early speed).
+  16.5× fewer cell-steps and 10.2× less wall time on 4 ranks (v0.1.0).
   The shock radius on each ray agrees within 0.3% (axis +2.46% against +2.51%,
   face +0.70% against +0.59%, body −0.31% against −0.61%), and so do the spread
   and the L1 density error; the velocity profile is closer to exact (L1 |u|

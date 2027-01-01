@@ -17,6 +17,9 @@ LEHR_REACTING=0 ./run-study.sh uniform 64    # frozen chemistry
 
 ## Results (2026-12-17; `lmr run`, 20 threads, one run each)
 
+*Wall times here are from the laptop builds of that date, before run blocks; compare them within this table only. Newer ones are in the
+[main README](../../README.md#what-amr-saves).*
+
 Means over the second half of 20 body lengths of free stream. "Shape" is the shock's distance from the photographed one, in % of the nose
 radius; the photograph's own upper and lower halves differ by 0.94%.
 
@@ -30,8 +33,8 @@ radius; the photograph's own upper and lower halves differ by 0.94%.
 | **AMR, 3 levels** | 0.223 | −1.2% | 1.5% | 46,592 | 1.6e9 | 6,721 s |
 | Frozen chemistry, uniform 64 | 0.180 | −5.4% | 5.5% | 8,192 | 4.6e7 | 166 s |
 
-- **AMR matches the uniform mesh of its finest cells** at both levels where there is one to compare: 1.6× fewer cell-steps and 1.8×
-  less wall time with 1 level, 1.7× and 1.3× with 2.
+- **AMR matches the uniform mesh of its finest cells** at both levels where there is one to compare: 1.6× and 1.7× fewer
+  cell-steps with 1 and 2 levels. With 2, 2.0× less wall time on 4 ranks (v0.1.0), where the uniform run is unusually slow per cell-step.
 - **With 3 levels the shock is close to the photographed one:** 1.5% of the nose radius rms, and a standoff 3% below the measured
   range.
 - **The solution is not converged with the mesh,** so that agreement is not proof. The standoff falls from 0.69 to 0.29 to 0.22, and

@@ -18,6 +18,9 @@ against the exact solution, over the smooth region behind the wave and over the 
 
 ## Results (2026-12-16; `lmr run`, 20 threads, one run each)
 
+*Wall times here are from the laptop builds of that date, before run blocks; compare them within this table only. Newer ones are in the
+[main README](../../README.md#what-amr-saves).*
+
 | Mesh | Angle (exact 45°) | Smooth: ρ | p | B | All: ρ | p | B | Cells at end | Cell-steps | Wall |
 |---|---|---|---|---|---|---|---|---|---|---|
 | Uniform 64 | 45.131° | 0.659% | 0.168% | 0.788% | 1.861% | 1.400% | 1.021% | 4,096 | 7.2e6 | 19 s |
@@ -27,7 +30,7 @@ against the exact solution, over the smooth region behind the wave and over the 
 | **AMR, 2 levels** | 45.043° | 0.203% | 0.055% | 0.266% | 0.476% | 0.314% | 0.333% | 20,416 | 1.5e8 | 183 s |
 
 - **AMR is as accurate as the uniform mesh of its finest cells**, also behind the wave, where the reaction is refined only next to the front.
-- **Cost:** 1.7× and 3.0× fewer cell-steps with 1 and 2 levels, and 1.4× and 2.2× less wall time.
+- **Cost:** 1.7× and 3.0× fewer cell-steps with 1 and 2 levels, and 2.3× less wall time with 2 on 4 ranks (v0.1.0).
 - **Every error falls at close to first order**, as expected behind a captured shock.
 
 ## Löhner's error estimator (2026-12-24)
