@@ -11,4 +11,5 @@ LMR_AMR_FILES := $(AMR_DIR)/coarsefine.d \
 	$(AMR_DIR)/forest.d \
 	$(AMR_DIR)/gridinterp.d \
 	$(AMR_DIR)/transfer.d \
+	$(AMR_DIR)/startstate.d \
 	$(AMR_DIR)/simfiles.d

@@ -57,8 +57,9 @@ EILMER_PATCH_AMR.md §21.
 
 Subscripts: 2 behind the reflected shock, 3 behind the stem, all over the state ahead of the incident shock.
 
-- **Each AMR run is nearly as accurate as the uniform mesh of its finest cells**, against theory and against uniform 384. Against a finer
-  reference the difference shows: see [Error against cost](#error-against-cost).
+- **Each AMR run is nearly as accurate as the uniform mesh of its finest cells**, against theory and against uniform 384.
+- **These AMR runs predate the exact start** (2027-01-02). With it the three angles are 9.90°, 9.84° and 9.85°, equal to the uniform ones, and
+  the ρ differences 1.37%, 0.72% and 0.26%. See [Error against cost](#error-against-cost).
 - **The saving grows with depth:** 2.1×, 3.7× and 6.5× fewer cell-steps with 1, 2 and 3 levels; on 4 ranks, 2.5× and 4.5× less
   wall time with 2 and 3 (v0.1.0).
 - **Below 192 cells per unit** the region between the reflected shock and the slipstream is only a few cells wide where it is sampled, so ρ₂ and p₂ mean little there.
@@ -68,18 +69,21 @@ Subscripts: 2 behind the reflected shock, 3 behind the stem, all over the state 
 ![Density error against cell-steps, uniform meshes and AMR](../../docs/img/double-mach-pareto.png)
 
 *Density difference from a uniform 768 run at t = 0.2, over the region behind the shocks (left) and the same without the wall jet
-(right), against cell-steps. Labels give the finest cells per unit. All runs at v0.2.0 (2027-01-01), by
+(right), against cell-steps. Labels give the finest cells per unit. AMR runs of 2027-01-02, uniform ones of 2027-01-01, by
 [double_mach_pareto.py](../../docs/figures/double_mach_pareto.py); numbers in
 [double-mach-pareto.csv](../../docs/img/double-mach-pareto.csv).*
 
 | AMR | Density error | Uniform mesh of its finest cells | Fewer cell-steps, same finest cells | Fewer cell-steps, same error |
 |---|---|---|---|---|
-| 1 level | 1.71% | 1.67% | 2.1× | 1.9× |
-| 2 levels | 1.05% | 0.98% | 3.7× | 2.9× |
-| 3 levels | 0.63% | 0.50% | 6.5× | 3.3× |
+| 1 level | 1.67% | 1.67% | 2.1× | 2.1× |
+| 2 levels | 0.99% | 0.98% | 3.8× | 3.7× |
+| 3 levels | 0.52% | 0.50% | 6.7× | 6.0× |
 
 - **The last column is the fair saving.** It interpolates between the uniform runs to the AMR run's error. Without the wall jet it is
-  1.9×, 2.7× and 2.3×.
+  2.1×, 3.7× and 5.6×.
+- **How the run starts matters.** Up to v0.2.0 the first refined mesh took its state from the base cells, so the slanted shock
+  started as a staircase of 1/48 steps. Its ripples stayed in the flow: 0.63% with 3 levels, and only 3.3× at equal error. The
+  initial state is now evaluated on the refined cells ([`exact_start`](../../docs/usage.md#the-initial-state), EILMER_PATCH_AMR.md §23).
 - **The wall jet does not settle.** Inviscid flow has no smallest scale: at 768 cells the slip line rolls up into small vortices, and the jet pushes the
   foot of the stem further forward, with a kink. At uniform 384 the jet's corner (x > 2.25, y < 0.2) is 8% of the area and holds 63% of the
   difference.

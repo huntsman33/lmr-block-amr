@@ -106,6 +106,19 @@ structured grid with the fluid variables, the block's AMR level and its id
 counts, time per phase); `lmrsim/amr/regrid.log` records the block count at
 every regrid.
 
+### The initial state
+
+The run refines its first mesh before the first step. Where `initialState` is a Lua function of position, `lmr prep-sim` evaluates it
+on the refined cells near its jumps, so a slanted shock starts as sharp as the finest cells, not as a staircase of base cells
+(`lmrsim/amr/start/`; prep prints how many leaves it evaluated). Nothing needs setting; `exact_start = false` turns it off.
+
+- **Constant states** need nothing, and elsewhere the state is smooth, so new leaves take it from the cells under them.
+- **A state read from an earlier solution** (a `FlowSolution`) is evaluated in the same way, at no better than that
+  solution's own resolution.
+- **Curved walls** are not snapped for this evaluation: the places differ from the cells' centres by about 1e-4 of a cell in the test.
+- **`max_blocks`** limits it; prep warns if it is reached.
+- **Steady runs and `lmr-amr adapt`** don't use it: their start does not stay in the answer.
+
 ### Restarting
 
 To continue a run, restart it from a snapshot as usual, e.g. `lmr run -s -1`

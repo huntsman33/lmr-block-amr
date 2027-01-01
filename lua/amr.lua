@@ -25,6 +25,8 @@
 --                                  -- coarser mesh would make less than coarsen times it. With a gate
 --                                  -- (e.g. 0.02) it counts only where density, pressure or velocity change
 --                                  -- by more than that between neighbouring cells
+--       exact_start = true,        -- transient runs: the first refined mesh takes its state from the block's
+--                                  -- initial function, not from the base mesh's cells (false: from the cells)
 --       buffer_blocks = 1,
 --       protect_patches = {},      -- BC groups or types never refined; "wall" means any wall
 --       max_blocks = 100000,
@@ -63,6 +65,7 @@ amr.defaults = {
    joins = "conservative",
    grid_order = 3,
    transfer = "linear",
+   exact_start = true,     -- transient runs: evaluate initial functions on the cells of the first refined mesh
    buffer_blocks = 1,
    protect_patches = {},
    max_blocks = 100000,
@@ -356,6 +359,248 @@ if type(writeGridFiles) == "function" and not amr._wgWrapped then
       amr.writeBoundaries()
    end
    amr._wgWrapped = true
+end
+
+-- The initial state at the refined levels (config.amr.exact_start, EILMER_PATCH_AMR.md section 23).
+--
+-- At step 0 the runtime refines the base mesh around the initial state's jumps. Taken from the base cells, a
+-- slanted shock would start as a staircase of base cells, and the ripples from that stay in the flow.
+-- So prep evaluates each initial state that is a function of (x, y, z) where it jumps, at every level:
+-- starting from the base leaves, a leaf in which the state changes by more than amr.startTolerance within
+-- a cell (between its vertices and centre) has the states of its children written, by the core's own
+-- writer, to lmrsim/amr/start/root-NNNN/; its children are looked at in turn. Elsewhere the state is smooth on
+-- the cells there, and the runtime transfers it from them. startstate.d reads the files.
+amr.startTolerance = 0.01
+
+-- Lagrange weights of gridinterp.d: nodes s .. s+#w-1 of nv nodes, at fractional position f.
+local function lagrangeWeights(f, nv, order)
+   local m = math.min(order + 1, nv)
+   if m <= 1 then return 0, {1.0} end
+   local s = math.floor(f) - (m // 2 - 1)
+   s = math.max(0, math.min(s, nv - m))
+   local w = {}
+   for a = 0, m - 1 do
+      local wa = 1.0
+      for b = 0, m - 1 do
+         if b ~= a then wa = wa * (f - (s + b)) / (a - b) end
+      end
+      w[a + 1] = wa
+   end
+   return s, w
+end
+
+-- A function of fractional base indices (fi, fj, fk) giving the place on grid, as evalIndexSpace (gridinterp.d).
+-- Curved walls are not snapped here: the cells there are then off by far less than their size.
+local function placeOnGrid(grid, order)
+   local nv = {grid:get_niv(), grid:get_njv(), (config.dimensions == 3) and grid:get_nkv() or 1}
+   local vertices = {}
+   local function vertex(i, j, k)
+      local n = i + nv[1] * (j + nv[2] * k)
+      local v = vertices[n]
+      if not v then
+         local p = (nv[3] > 1) and grid:get_vtx(i, j, k) or grid:get_vtx(i, j)
+         v = {p.x, p.y, p.z}
+         vertices[n] = v
+      end
+      return v
+   end
+   return function(fi, fj, fk)
+      local si, wi = lagrangeWeights(fi, nv[1], order)
+      local sj, wj = lagrangeWeights(fj, nv[2], order)
+      local sk, wk = lagrangeWeights(fk, nv[3], order)
+      local x, y, z = 0.0, 0.0, 0.0
+      for c = 1, #wk do
+         for b = 1, #wj do
+            local wbc = wj[b] * wk[c]
+            if wbc ~= 0.0 then
+               for a = 1, #wi do
+                  local w = wi[a] * wbc
+                  if w ~= 0.0 then
+                     local v = vertex(si + a - 1, sj + b - 1, sk + c - 1)
+                     x = x + w * v[1]; y = y + w * v[2]; z = z + w * v[3]
+                  end
+               end
+            end
+         end
+      end
+      return x, y, z
+   end
+end
+
+-- How much two states (tables with FlowState's fields) differ: the largest relative change of p, T, T_modes and the
+-- turbulence and magnetic quantities, change of velocity over speed plus sound speed, change of a mass fraction.
+function amr.stateJump(s, t)
+   local function relative(a, b)
+      if not a or not b or a == b then return 0.0 end
+      local least = math.min(math.abs(a), math.abs(b))
+      return (least > 0.0) and math.abs(a - b) / least or math.huge
+   end
+   local jump = math.max(relative(s.p, t.p), relative(s.T, t.T))
+   for _, k in ipairs{"tke", "omega", "nuhat", "Bx", "By", "Bz"} do jump = math.max(jump, relative(s[k], t[k])) end
+   for _, k in ipairs{"T_modes", "turb"} do
+      if type(s[k]) == "table" and type(t[k]) == "table" then
+         for i, v in pairs(s[k]) do jump = math.max(jump, relative(v, t[k][i])) end
+      end
+   end
+   if type(s.massf) == "table" and type(t.massf) == "table" then
+      for name, v in pairs(s.massf) do jump = math.max(jump, math.abs(v - (t.massf[name] or 0.0))) end
+      for name, v in pairs(t.massf) do jump = math.max(jump, math.abs(v - (s.massf[name] or 0.0))) end
+   end
+   local function norm(x, y, z) return math.sqrt(x^2 + y^2 + z^2) end
+   local u, v, w = s.velx or 0.0, s.vely or 0.0, s.velz or 0.0
+   local u2, v2, w2 = t.velx or 0.0, t.vely or 0.0, t.velz or 0.0
+   local dV = norm(u - u2, v - v2, w - w2)
+   if dV > 0.0 then
+      local scale = 0.5 * (norm(u, v, w) + norm(u2, v2, w2) + (s.a or 0.0) + (t.a or 0.0))
+      jump = math.max(jump, dV / scale)
+   end
+   return jump
+end
+
+-- Write the refined initial states of base block id. Returns the number of leaves written.
+function amr.writeStartOfBlock(s, id, budget)
+   local blk = fluidBlocks[id + 1]
+   local dir = string.format("%s/amr/start/root-%04d", lmrconfig.lmrCfg["config-directory"], id)
+   os.execute("rm -rf " .. dir)
+   local fill = blk.initialState
+   if not s.exact_start or type(fill) ~= "function" then return 0 end
+   local dims = config.dimensions
+   local three = (dims == 3)
+   local bs = {}
+   for d = 1, 3 do bs[d] = (d <= dims) and math.tointeger(s.block_size[d] or s.block_size[#s.block_size]) or 1 end
+   local nLeaves = {blk.nic // bs[1], blk.njc // bs[2], three and blk.nkc // bs[3] or 1}
+   local place = placeOnGrid(blk.grid, s.grid_order)
+   local function state(x, y, z)
+      local st = fill(x, y, z)
+      return (type(st) == "table") and st or _FlowState.toTable(st) -- the core's own flow states are handles
+   end
+
+   -- Does the state jump within a cell of leaf (i, j, k) of this level?
+   local function jumps(level, leaf)
+      local h = 1.0 / 2^level
+      local nvi, nvj = bs[1] + 1, bs[2] + 1
+      local at = {}
+      local function vertex(i, j, k)
+         local n = i + nvi * (j + nvj * k)
+         local v = at[n]
+         if not v then
+            local x, y, z = place((leaf[1] * bs[1] + i) * h, (leaf[2] * bs[2] + j) * h,
+                                  three and (leaf[3] * bs[3] + k) * h or 0)
+            v = {x, y, z, state(x, y, z)}
+            at[n] = v
+         end
+         return v
+      end
+      for k = 0, bs[3] - 1 do
+         for j = 0, bs[2] - 1 do
+            for i = 0, bs[1] - 1 do
+               local corners = {}
+               local x, y, z = 0.0, 0.0, 0.0
+               for dk = 0, three and 1 or 0 do
+                  for dj = 0, 1 do
+                     for di = 0, 1 do
+                        local v = vertex(i + di, j + dj, k + dk)
+                        corners[#corners+1] = v
+                        x = x + v[1]; y = y + v[2]; z = z + v[3]
+                     end
+                  end
+               end
+               local n = #corners
+               local centre = state(x / n, y / n, z / n)
+               for _, v in ipairs(corners) do
+                  if amr.stateJump(centre, v[4]) > amr.startTolerance then return true end
+               end
+            end
+         end
+      end
+      return false
+   end
+
+   local boxes = {}
+   -- The children of a leaf: a box of twice block_size cells at the next level, as one file.
+   local function writeChildren(level, leaf)
+      if #boxes == 0 then os.execute("mkdir -p " .. dir) end
+      local h = 1.0 / 2^(level + 1)
+      local n = {2 * bs[1], 2 * bs[2], three and 2 * bs[3] or 1}
+      local function at(r, d) return (2 * leaf[d] * bs[d] + math.floor(r * n[d] + 0.5)) * h end
+      local args = {niv = n[1] + 1, njv = n[2] + 1}
+      _amrStartPlace = function(r, t, q)
+         local x, y, z = place(at(r, 1), at(t, 2), three and at(q, 3) or 0)
+         return {x = x, y = y, z = z}
+      end
+      if three then
+         args.nkv = n[3] + 1
+         args.pvolume = LuaFnVolume:new{luaFnName = "_amrStartPlace"}
+      else
+         args.psurface = LuaFnSurface:new{luaFnName = "_amrStartPlace"}
+      end
+      local g = (amr._structuredGridNew or StructuredGrid.new)(StructuredGrid, args)
+      -- The core names the file after a block: borrow an id that no block has, then move it.
+      local borrowed = #fluidBlocks + #(solidBlocks or {}) + 1000000 + id
+      writeInitialFluidFile(borrowed, g, fill, gridsList[id + 1].omegaz)
+      local ext = (config.field_format == "gziptext") and lmrconfig.lmrCfg["gzip-extension"] or ""
+      local from = lmrconfig.fluidFilename(lmrconfig.lmrCfg["initial-field-directory"], borrowed) .. ext
+      assert(os.rename(from, string.format("%s/box-%06d%s", dir, #boxes, ext)))
+      boxes[#boxes+1] = string.format("[%d, %d, %d, %d]", level, leaf[1], leaf[2], leaf[3])
+   end
+
+   local family = three and 8 or 4
+   local queue, tail = {}, 0 -- a counter of its own: #queue means nothing once its first entries are cleared
+   local function push(level, leaf) tail = tail + 1; queue[tail] = {level, leaf} end
+   for k = 0, nLeaves[3] - 1 do
+      for j = 0, nLeaves[2] - 1 do
+         for i = 0, nLeaves[1] - 1 do push(0, {i, j, k}) end
+      end
+   end
+   local head, full = 1, false
+   while head <= tail do
+      local level, leaf = queue[head][1], queue[head][2]
+      queue[head] = nil
+      head = head + 1
+      if level < s.max_level and jumps(level, leaf) then
+         if (#boxes + 1) * family > budget then full = true; break end
+         writeChildren(level, leaf)
+         for dk = 0, three and 1 or 0 do
+            for dj = 0, 1 do
+               for di = 0, 1 do
+                  push(level + 1, {2 * leaf[1] + di, 2 * leaf[2] + dj, three and 2 * leaf[3] + dk or 0})
+               end
+            end
+         end
+      end
+   end
+   _amrStartPlace = nil
+   if full then
+      print(string.format("AMR WARNING: the initial state of block %d varies over more leaves than max_blocks = %d; " ..
+                          "beyond them the first mesh takes it from the base cells.", id, s.max_blocks))
+   end
+   if #boxes > 0 then
+      local f = assert(io.open(dir .. "/boxes.json", "w"))
+      f:write(string.format('{"block_size": [%d, %d, %d], "boxes": [\n', bs[1], bs[2], bs[3]))
+      f:write(table.concat(boxes, ",\n"))
+      f:write("\n]}\n")
+      f:close()
+   end
+   return #boxes * family
+end
+
+function amr.writeStart()
+   local s = amr.settings()
+   if not s.enabled or config.solver_mode == "steady" or s.regrid_interval <= 0 then return end
+   local total = 0
+   for _, id in ipairs(fluidBlockIdsForPrep) do
+      total = total + amr.writeStartOfBlock(s, id, s.max_blocks - total)
+   end
+   if total > 0 then print(string.format("AMR: initial state evaluated on %d refined leaves", total)) end
+end
+
+if type(buildGridAndFieldFiles) == "function" and not amr._bgWrapped then
+   local buildGridAndFieldFilesWithoutAMR = buildGridAndFieldFiles
+   buildGridAndFieldFiles = function(...)
+      buildGridAndFieldFilesWithoutAMR(...)
+      amr.writeStart()
+   end
+   amr._bgWrapped = true
 end
 
 -- H2 stand-in: run amr.prep() after prep writes the runtime config.
