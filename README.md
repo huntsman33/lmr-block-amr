@@ -23,8 +23,8 @@ This is an independent add-on. It is not part of gdtk, and needs a few [patches]
 
 Each case against the uniform mesh of its finest cells. AMR comes close to that mesh's results, but not always all the way, so the
 saving at equal accuracy can be smaller. It has been measured only for the double Mach reflection, against a mesh twice as fine: with 3 levels the density error is
-0.63%, against 0.50% for uniform 384, and a uniform mesh with AMR's error would take
-[3.3× the cell-steps, not 6.5×](examples/double-mach/README.md#error-against-cost).
+0.52%, against 0.50% for uniform 384, and a uniform mesh with AMR's error would take
+[6.0× the cell-steps, against 6.7×](examples/double-mach/README.md#error-against-cost) for uniform 384.
 
 ![AMR savings against uniform meshes](docs/img/savings.png)
 
@@ -43,7 +43,7 @@ saving at equal accuracy can be smaller. It has been measured only for the doubl
 | Flat plate (viscous), 24 + 1 | uniform 48 | 2.3e+08 | 1.4× | 152 / 207 s | 1.4× |
 | Hakkinen SWBLI (viscous), 32 + 1 | uniform 64 | 2.9e+08 | 1.1× | 214 / 203 s | 0.95× (slower) |
 
-*Whole runs on 4 MPI ranks of an Azure D8as_v4 (4 cores), at tag v0.1.0. "32 + 2" is a base of 32 cells and 2 levels. Made by
+*Whole runs on 4 MPI ranks of an Azure D8as_v4 (4 cores), at tag v0.1.0, before the more accurate start of double Mach. "32 + 2" is a base of 32 cells and 2 levels. Made by
 [fig3-runs.sh](docs/figures/fig3-runs.sh) and [savings.py](docs/figures/savings.py).*
 
 **AMR pays when the features fill a small part of the domain.** An AMR cell-step costs about 1.3× a uniform one on these ranks
@@ -141,7 +141,7 @@ corrected where they do, so that nothing is lost between them.
 | [EILMER_PATCH_AMR.md](EILMER_PATCH_AMR.md) | the design, and a record of each stage with its tests |
 | [EILMER_AMR_PLAN.md](EILMER_AMR_PLAN.md) | the requirements, and an earlier cell-based design that was not built |
 | `lmramr.d`, `forest.d`, `adapt.d`, `gridinterp.d`, `transfer.d`, `simfiles.d` | the `lmr-amr` command: the block tree, sensors, child grids and solution transfer |
-| `regrid.d`, `coarsefine.d`, `halo.d`, `blocks.d`, `subcycle.d`, `richardson.d`, `post.d` | the runtime compiled into `lmr` |
+| `regrid.d`, `startstate.d`, `coarsefine.d`, `halo.d`, `blocks.d`, `subcycle.d`, `richardson.d`, `post.d` | the runtime compiled into `lmr` |
 | `lua/amr.lua` | the prep module behind `config.amr` |
 | `amr_test.d`, [tests/](tests/) | unit tests (`make GDTK_SRC=~/gdtk/src test`) and run tests |
 | [gpu/](gpu/README.md) | a separate GPU experiment; `lmr` itself does not run on a GPU |

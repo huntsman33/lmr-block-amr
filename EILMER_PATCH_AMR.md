@@ -2,7 +2,7 @@
 
 Companion to `EILMER_AMR_PLAN.md`, which designs cell-based (OpenFOAM hexRef8-style) AMR on `UFluidBlock`. This note looks at patch-based AMR instead. It is aimed at Eilmer's `FluidBlock` architecture and its structured-grid users, kept separate from the core code, with GPU acceleration possible later. It is grounded in a read of `~/gdtk` (commit e8d014b5, `src/lmr`) and in the OpenFOAM study in this repo (PLAN.md Phases 0–5).
 
-**Reading this document.** §1–§8 are the design, written before the code; §9–§22 record what was built and measured, stage by stage, with the
+**Reading this document.** §1–§8 are the design, written before the code; §9–§23 record what was built and measured, stage by stage, with the
 settings and timings of their dates. For using the package, start with the [README](README.md) and [docs/usage.md](docs/usage.md).
 
 | Stages | Sections |
@@ -15,6 +15,7 @@ settings and timings of their dates. For using the package, start with the [READ
 | F: stress cases | §14 |
 | After F: history and loads, many ranks, speed, run blocks, gdtk update | §15–§20 |
 | Sensors: Löhner, Richardson | §21–§22 |
+| The initial state on the refined mesh | §23 |
 
 Two sets of files it refers to are not in this repository: `study/` (the raw output of the runs; `examples/` and `tests/` have the scripts
 for most of them) and the OpenFOAM AMR study (`cases/`, `templates/`, `PLAN.md`).
@@ -170,6 +171,7 @@ config.amr = {
    buffer_blocks = 1,
    protect_patches = {"wall"},
    max_blocks = 100000,
+   exact_start = true,        -- transient: new leaves at step 0 take the initial state itself, not the base cells' (§23)
    subcycle = false,          -- transient: levels step with their own time step where it pays (§13)
    balance = {enabled = true, by_group = true},  -- MPI: spread leaves by cost (§11; false: by count), and with
                               -- subcycling evenly within each group of levels that steps together (§13)
@@ -190,6 +192,55 @@ Validation reuses this repo's cases:
 - `cases/wedgeMach5AMR` (oblique-shock theory);
 - `cases/forwardStepMach3AMR` (uniform references at 80/160/320 per unit);
 - `cases/sedovBlast3DAMR` (the exact solution, uniform 32³/64³/128³ references).
+
+## 23. The initial state on the refined mesh (2027-01-02)
+
+**The problem.** Measured against a uniform 768 mesh, the double Mach runs of v0.2.0 had a larger error than the uniform mesh of their
+finest cells: 0.63% against 0.50% with 3 levels. Thresholds were not the cause (density jumps from 10% down to 1.25% all
+gave 0.62–0.64%), nor were the coarse-fine joins. At step 0 the base mesh is refined around the shock, and the new leaves took their
+state from the *base* cells, so the slanted shock started as a staircase of 1/48 steps, whose ripples stay in the flow. Two
+runs showed it:
+- uniform 384 started from that staircase: the error rises from 0.50% to 0.69%;
+- base 96 + 2 levels (a staircase half as coarse): it falls to 0.53%.
+
+**The fix** (`config.amr.exact_start`, on by default, transient runs; no change to gdtk):
+1. **Prep** (`lua/amr.lua`) takes each block whose initial state is a function of position and looks at its leaves, level by level. Where the
+   state changes by more than 1% within a cell (between its vertices and centre), it evaluates the function on the cells of the leaf's
+   children, with the core's own writer, and looks at those in turn. Files: `lmrsim/amr/start/root-NNNN/`.
+2. **The run** (`startstate.d`, called from `regrid.d`) gives a new leaf those cells at step 0 if they exist, and the usual transfer if not:
+   away from jumps the state is smooth.
+
+Constant states store nothing. Double Mach stores 268 leaves in 0.4 s.
+
+**Double Mach** (base 48; difference from uniform 768 at t = 0.2, `docs/figures/double_mach_pareto.py`):
+
+| AMR | Error before | Error now | Uniform mesh of its finest cells | Cell-steps now | Saving at equal error, before | Now |
+|---|---|---|---|---|---|---|
+| 1 level | 1.71% | 1.67% | 1.67% | 1.28e7 | 1.9× | 2.1× |
+| 2 levels | 1.05% | 0.99% | 0.98% | 5.25e7 | 2.9× | 3.7× |
+| 3 levels | 0.63% | 0.52% | 0.50% | 2.34e8 | 3.3× | 6.0× |
+
+Without the wall jet, which does not converge, the 3-level error falls from 0.31% to 0.21% (uniform 384: 0.20%) and the saving rises from
+2.3× to 5.6×. Against uniform 384 itself, the difference falls from 0.45% to 0.26%, and the triple point moves from 9.79° to 9.85°,
+uniform 384's value.
+
+**Sedov is unchanged**, as it should be: its blast is a cube of whole base cells, so the base mesh already holds it exactly. With 2 levels
+the runs are byte-identical; with 1 level they differ by at most 4e-14 of the range.
+
+**The other examples start from constant states**, block by block, so the fix does not touch them.
+
+### Checks
+
+- `tests/exact-start`: every double Mach cell starts on its own side of the shock (without the fix, 860 do not); 4 ranks are bit-identical to shared
+  memory; on a quarter annulus with snapped walls, prep's places are within 1.1e-4 of a cell of the cells' centres; a uniform state stores nothing.
+- Unit tests: reading the stored leaves back, in 2D and 3D.
+- Against the build before (300 steps or a whole steady run, every variable of every cell): the forward step, the shock tunnel with 3 levels, double Mach
+  with `exact_start = false` and the steady wedge with 2 cycles in the loop are byte-identical.
+
+### Open
+
+- **Steady runs and `lmr-amr adapt`** keep the transfer: their start does not stay in the answer.
+- **Initial states with a feature inside a cell** that neither its vertices nor its centre sees are missed, as they are by the base mesh.
 
 ## Sources
 
