@@ -141,6 +141,10 @@ corrected where they do, so that nothing is lost between them.
 | `amr_test.d`, [tests/](tests/) | unit tests (`make GDTK_SRC=~/gdtk/src test`) and run tests |
 | [gpu/](gpu/README.md) | a separate GPU experiment; `lmr` itself does not run on a GPU |
 
+## AI Disclosure
+
+Claude Code was used to generate the majority of the code and documentation in this repo, including the patches to gdtk. The patches, build, unit tests and quick start have been checked on a clean clone of gdtk (commit 65ea885b). The example cases are validated against analytical solutions where possible, and otherwise against experiments or fine uniform meshes.  
+
 ## License
 
 GPL-3.0-or-later, the same as gdtk. See [LICENSE](LICENSE).
