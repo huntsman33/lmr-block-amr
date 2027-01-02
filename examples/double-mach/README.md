@@ -27,41 +27,39 @@ slipstream the pressure is continuous.
   foot of the stem forward, and every mesh gives 9.8–9.9°.
 - **Whole field:** mean |ρ − ρ_ref| / mean ρ_ref behind the shocks, against uniform 384.
 
-## Löhner's error estimator (2026-12-24)
+## Löhner's error estimator
 
 `DMR_SENSOR=lohner ./run-study.sh amr 2 -lohner` (density and pressure, default thresholds 0.8 and 0.2,
-no tuning) gives what the tuned 5% density jump gives: triple point 9.80° (9.82°), L1 0.80% from
-uniform 384 (0.78%), with 42,432 cells against 45,120 and 5.16e7 cell-steps against 5.32e7.
-EILMER_PATCH_AMR.md §21.
+no tuning) gives nearly what the tuned 5% density jump gives: triple point 9.84° (9.84°), L1 0.76% from
+uniform 384 (0.72%), with 40,896 cells against 45,120 and 4.9e7 cell-steps against 5.3e7 (v0.2.1).
+The comparison with other sensors is in EILMER_PATCH_AMR.md §21.
 
 ![Schlieren and refinement levels at t = 0.2, with close-ups of the triple point](../../docs/img/double-mach-amr.png)
 
-*Base 48 + 3 levels at t = 0.2 (106,752 cells), by [double_mach.py](../../docs/figures/double_mach.py). For the
+*Base 48 + 3 levels at t = 0.2 (106,560 cells), by [double_mach.py](../../docs/figures/double_mach.py). For the
 [animation](../../docs/img/double-mach-amr.gif), run `DMR_DTPLOT=0.0025 ./run-study.sh amr 3`, then
 [double_mach_anim.py](../../docs/figures/double_mach_anim.py) on `study/amr-L3` (it needs ffmpeg).*
 
-## Results (2026-12-16; `lmr run`, 20 threads, one run each)
+## Results (v0.2.1, 2027-01-02; `lmr run`, 20 threads, one run each)
 
-*Wall times here are from the laptop builds of that date, before run blocks; compare them within this table only. Newer ones are in the
-[main README](../../README.md#what-amr-saves).*
+*Wall times are from one laptop, where repeats spread by 25–50%; compare them within this table only. Times on 4 ranks of a cloud machine are in the
+[main README](../../README.md#what-amr-saves). The uniform runs are from 2027-01-01.*
 
 | Mesh | χ | ρ₂ (theory) | p₂ (theory) | ρ₃ (theory) | ρ diff | Cells at end | Cell-steps | Wall |
 |---|---|---|---|---|---|---|---|---|
 | Uniform 48 | 9.86° | 7.15 (8.22) | 165.5 (195.0) | 8.32 (5.83) | 2.68% | 7,296 | 3.9e6 | 4 s |
-| Uniform 96 | 9.90° | 8.87 (8.23) | 221.3 (195.2) | 6.19 (5.83) | 1.37% | 29,184 | 2.7e7 | 33 s |
-| **AMR, 1 level** | 9.88° | 8.96 (8.23) | 223.8 (195.1) | 6.18 (5.83) | 1.41% | 18,816 | 1.3e7 | 17 s |
-| Uniform 192 | 9.84° | 8.26 (8.22) | 198.8 (194.8) | 5.81 (5.83) | 0.72% | 116,736 | 2.0e8 | 144 s |
-| **AMR, 2 levels** | 9.82° | 8.25 (8.21) | 198.4 (194.7) | 5.79 (5.83) | 0.78% | 45,120 | 5.3e7 | 64 s |
-| Uniform 384 | 9.85° | 8.26 (8.22) | 198.1 (194.9) | 5.84 (5.83) | ref | 466,944 | 1.6e9 | 1,135 s |
-| **AMR, 3 levels** | 9.79° | 8.19 (8.21) | 195.4 (194.5) | 5.78 (5.83) | 0.45% | 106,944 | 2.4e8 | 257 s |
+| Uniform 96 | 9.90° | 8.87 (8.23) | 221.3 (195.2) | 6.19 (5.83) | 1.37% | 29,184 | 2.7e7 | 23 s |
+| **AMR, 1 level** | 9.90° | 8.87 (8.23) | 221.3 (195.2) | 6.19 (5.83) | 1.37% | 18,816 | 1.3e7 | 11 s |
+| Uniform 192 | 9.84° | 8.26 (8.22) | 198.8 (194.8) | 5.81 (5.83) | 0.72% | 116,736 | 2.0e8 | 110 s |
+| **AMR, 2 levels** | 9.84° | 8.25 (8.22) | 198.7 (194.8) | 5.81 (5.83) | 0.72% | 45,120 | 5.3e7 | 33 s |
+| Uniform 384 | 9.85° | 8.26 (8.22) | 198.1 (194.9) | 5.84 (5.83) | ref | 466,944 | 1.6e9 | 631 s |
+| **AMR, 3 levels** | 9.85° | 8.26 (8.22) | 198.0 (194.9) | 5.83 (5.83) | 0.26% | 106,560 | 2.3e8 | 131 s |
 
 Subscripts: 2 behind the reflected shock, 3 behind the stem, all over the state ahead of the incident shock.
 
-- **Each AMR run is nearly as accurate as the uniform mesh of its finest cells**, against theory and against uniform 384.
-- **These AMR runs predate the exact start** (2027-01-02). With it the three angles are 9.90°, 9.84° and 9.85°, equal to the uniform ones, and
-  the ρ differences 1.37%, 0.72% and 0.26%. See [Error against cost](#error-against-cost).
-- **The saving grows with depth:** 2.1×, 3.7× and 6.5× fewer cell-steps with 1, 2 and 3 levels; on 4 ranks, 2.5× and 4.5× less
-  wall time with 2 and 3 (v0.1.0).
+- **Each AMR run gives the answer of the uniform mesh of its finest cells:** the same triple-point angle, and plateaus within 0.1%.
+- **The saving grows with depth:** 2.1×, 3.8× and 6.7× fewer cell-steps with 1, 2 and 3 levels. On 4 ranks, 2.5× and 4.5× less
+  wall time with 2 and 3 (measured at v0.1.0).
 - **Below 192 cells per unit** the region between the reflected shock and the slipstream is only a few cells wide where it is sampled, so ρ₂ and p₂ mean little there.
 
 ## Error against cost
@@ -69,7 +67,7 @@ Subscripts: 2 behind the reflected shock, 3 behind the stem, all over the state 
 ![Density error against cell-steps, uniform meshes and AMR](../../docs/img/double-mach-pareto.png)
 
 *Density difference from a uniform 768 run at t = 0.2, over the region behind the shocks (left) and the same without the wall jet
-(right), against cell-steps. Labels give the finest cells per unit. AMR runs of 2027-01-02, uniform ones of 2027-01-01, by
+(right), against cell-steps. Labels give the finest cells per unit. AMR at v0.2.1, uniform meshes at v0.2.0, by
 [double_mach_pareto.py](../../docs/figures/double_mach_pareto.py); numbers in
 [double-mach-pareto.csv](../../docs/img/double-mach-pareto.csv).*
 
