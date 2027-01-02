@@ -20,6 +20,8 @@ EXAMPLES = os.path.join(REPO, "examples")
 LEVEL_COLOURS = ["#d4d4d4", "#257de0", "#f47230", "#00b894"]
 # Two series that must read apart (e.g. cell-steps and wall time): the first two slots.
 SERIES = ["#257de0", "#f47230"]
+# Uniform meshes from coarse to fine: one hue, light to dark (an ordered set).
+UNIFORM = ["#a9cdf5", "#6aa7ea", "#257de0", "#0f4c94"]
 TEXT = "#191919"
 TEXT_SECONDARY = "#666666"
 GRID = "#e6e6e6"
@@ -88,3 +90,23 @@ def write_caption(outdir, name, text):
     with open(p, "w") as f:
         f.write(text.strip() + "\n")
     return p
+
+
+def level_legend(fig, base, lmax, unit, **kw):
+    """The legend of the refinement levels: 'base, 48 cells per L', 'level 1, 96', ..."""
+    from matplotlib.patches import Patch
+    names = ["base, %g cells %s" % (base, unit)] + ["level %d, %g" % (k, base * 2 ** k) for k in range(1, lmax + 1)]
+    kw = dict(dict(loc="lower center", bbox_to_anchor=(0.5, 0.0), ncol=lmax + 1, handlelength=1.2, columnspacing=1.6), **kw)
+    return fig.legend(handles=[Patch(fc=LEVEL_COLOURS[k], ec="none", label=names[k]) for k in range(lmax + 1)], **kw)
+
+
+def load_validate(example):
+    """The example's validate.py as a module, whatever else of that name is loaded."""
+    import importlib.util
+    import sys
+    d = os.path.join(EXAMPLES, example)
+    sys.path[:0] = [d, EXAMPLES]
+    spec = importlib.util.spec_from_file_location("validate_" + example.replace("-", "_"), os.path.join(d, "validate.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m

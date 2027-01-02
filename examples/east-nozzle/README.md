@@ -43,6 +43,11 @@ as T_0; "uniform 4" is the mean difference along the axis from the finest unifor
   vibrational temperature is set there. With 0.1, two levels were little better than uniform 2. The default is now 0.03 (0.015 to
   coarsen), which refines the throat by one level and the nozzle behind it by two.
 
+![Vibrational temperature along the nozzle axis against measurements](../../docs/img/east-tv.png)
+
+*Vibrational temperature on the axis over the theory's reservoir temperature (5,948 K), means over 160 to 200 µs, with the measurements and their error
+bars (v0.2.1). Every run lies below most of the points downstream of 3 cm. Made by [east_tv.py](../../docs/figures/east_tv.py).*
+
 ## Löhner's error estimator (2026-12-24)
 
 `EAST_SENSOR=lohner EAST_LOHNER_VARS=rho,p,tv ./run-study.sh amr 2 -lohner-tv` refines with Löhner's

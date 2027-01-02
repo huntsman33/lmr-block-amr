@@ -33,6 +33,13 @@ against the exact solution, over the smooth region behind the wave and over the 
 - **Cost:** 1.7× and 3.0× fewer cell-steps with 1 and 2 levels, and 2.3× less wall time with 2 on 4 ranks (v0.1.0).
 - **Every error falls at close to first order**, as expected behind a captured shock.
 
+![Density with AMR, the exact density, and the refinement levels](../../docs/img/detonation.png)
+
+![L1 errors against cells, uniform meshes and AMR](../../docs/img/detonation-l1.png)
+
+*Top: base 64 + 2 levels against the exact solution on the same cells. Bottom: the "all" errors of the table against the cells at the end
+([csv](../../docs/img/detonation-l1.csv)). Both at v0.2.1, made by [detonation.py](../../docs/figures/detonation.py).*
+
 ## Löhner's error estimator (2026-12-24)
 
 `ODW_SENSOR=lohner ./run-study.sh amr 2 -lohner` (density and pressure, default thresholds 0.8 and 0.2)

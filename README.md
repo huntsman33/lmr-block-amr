@@ -123,6 +123,11 @@ same number of cells each, as in ForestClaw and Parthenon. Every block is then a
 fluxes, boundary conditions and chemistry work on it unchanged. Neighbours differ by at most one level, and fluxes are
 corrected where they do, so that nothing is lost between them.
 
+![A mesh of 8 by 8-cell blocks, one block's tree, and ghost cells and fluxes at a coarse-fine face](docs/img/method-schematic.png)
+
+*(a) and (b) are from a real mesh of the [forward step](examples/forward-step). In (c) to (e), ghost cells are dashed; values are read at the solid
+dots and set at the hollow ones. Made by [method.py](docs/figures/method.py).*
+
 ## Limitations
 
 - **Structured grids only.** Unstructured base blocks are refused.
