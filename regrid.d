@@ -428,8 +428,9 @@ public:
             while (r.grid.bcTags.length < 2 * dim) r.grid.bcTags ~= "";
             roots ~= r;
         }
-        auto bfile = buildPath(lmrCfg.gridDirectory, "amr-boundary.json");
-        if (dim == 2 && exists(bfile)) loadSnapData(roots, readJSON(bfile));
+        string[] notes;
+        loadBoundaryData(roots, dim, lmrCfg.gridDirectory, P.gridOrder, notes);
+        if (cfg.is_master_task) foreach (s; notes) writeln("AMR WARNING: ", s);
         F = new Forest(dim, P.maxLevel, bs, roots);
         F.setLeaves(F.levelZeroLeaves());
         foreach (r; roots) {
@@ -1567,6 +1568,7 @@ public:
             setFlow(blk, newData[blk.id]);
             if (newU0[blk.id] !is null) setU0(blk, newU0[blk.id]);
         }
+        if (dim == 3) closeCoarseFaces(NF, NL, dirty, &quiet);
         mark("geometry+flow");
         setUpFullFaceCopies(newBCs);
         mark("exchange-setup");
@@ -1605,6 +1607,95 @@ public:
         local_cfl_max.length = localFluidBlocks.length;
         local_dt_allow_parab.length = localFluidBlocks.length;
         local_invalid_cell_count.length = localFluidBlocks.length;
+    }
+
+    /// The hanging edges each block's face geometry allows for, as a hash (0: none).
+    ulong[SFluidBlock] bentEdges;
+
+    /**
+     * 3D: make the coarse cells around finer leaves closed on a curved mesh (EILMER_PATCH_AMR.md §24). A finer
+     * leaf's vertex at the middle of a coarse cell's edge lies off the straight edge, so the fine faces that
+     * replace a coarse face at a join (amr_reflux) do not have its vector area, and the cell would not hold a
+     * uniform stream. Each such edge is bent through that vertex in every face of every coarse cell around it:
+     * the faces at the join then have exactly the vector area of the fine faces over them, every cell is closed
+     * again, and the cells on both sides of a face still share it, so the scheme stays conservative. Blocks that
+     * meet at the edge all find it bent, from the forest alone, whether or not they join the finer leaf themselves.
+     *
+     * The faces of a dirty block have just been computed afresh. A kept block needs this again only if the
+     * finer leaves around it changed (one along an edge changes none of its joins).
+     */
+    void closeCoarseFaces(Forest NF, Layout NL, const bool[] dirty, scope bool delegate(size_t) quiet)
+    {
+        SFluidBlock[] blks;
+        foreach (blk; localFluidBlocks) if (dirty[blk.id] || !quiet(blk.id)) blks ~= cast(SFluidBlock) blk;
+        auto hashes = new ulong[](blks.length);
+        auto before = new ulong[](blks.length);
+        foreach (i, blk; blks) before[i] = dirty[blk.id] ? 0 : bentEdges.get(blk, 0);
+        foreach (i, blk; parallel(blks, 1)) {
+            const B = NL.blocks[blk.id];
+            auto edges = hangingEdges(NF, B);
+            ulong h = 0;
+            foreach (e; edges) {
+                if (h == 0) h = 14695981039346656037UL;
+                foreach (x; [e.dir, e.v[0], e.v[1], e.v[2]]) h = (h ^ cast(ulong) x) * 1099511628211UL;
+            }
+            hashes[i] = h;
+            if (h == before[i]) continue; // nothing to bend, or bent already
+            if (!dirty[blk.id]) foreach (f; blk.faces) f.update_3D_geometric_data(0);
+            Vector3[size_t[2]] middle; // by the ids of the edge's ends, the lower one first
+            foreach (e; edges) {
+                size_t[3] v = [e.v[0], e.v[1], e.v[2]], w = v;
+                w[e.dir] += 1;
+                size_t[2] key = [blk.vertex_index(v[0], v[1], v[2]), blk.vertex_index(w[0], w[1], w[2])];
+                if (key[0] > key[1]) swap(key[0], key[1]);
+                middle[key] = placeInRoot(B.root, e.mid);
+            }
+            if (edges.length > 0) foreach (f; blk.faces) bendFace(f, middle);
+        }
+        foreach (i, blk; blks) bentEdges[blk] = hashes[i];
+    }
+
+    /// The place of fractional base index f of a root (a shadow's base grid has every second line of the run's).
+    Vector3 placeInRoot(int r, double[3] f)
+    {
+        if (fineRun is null) return placeOnRoot(roots[r], dim, f, P.gridOrder);
+        foreach (ref x; f) x *= 2.0;
+        return placeOnRoot(fineRun.roots[r], dim, f, P.gridOrder);
+    }
+
+    /// Give face f the vector area it has with the given edges bent through their middle points.
+    static void bendFace(FVInterface f, const Vector3[size_t[2]] middle)
+    {
+        double[3] add = 0.0;
+        bool bent = false;
+        foreach (q; 0 .. 4) {
+            auto a = f.vtx[q], b = f.vtx[(q + 1) % 4];
+            size_t[2] key = [min(a.id, b.id), max(a.id, b.id)];
+            auto m = key in middle;
+            if (m is null) continue;
+            // Straight edges (any Cartesian mesh) stay as they are, to the bit.
+            immutable double dx = m.x.re - 0.5 * (a.pos[0].x.re + b.pos[0].x.re),
+                dy = m.y.re - 0.5 * (a.pos[0].y.re + b.pos[0].y.re), dz = m.z.re - 0.5 * (a.pos[0].z.re + b.pos[0].z.re);
+            if (sqrt(dx * dx + dy * dy + dz * dz) <= 1.0e-12 * distance_between(a.pos[0], b.pos[0]).re) continue;
+            auto s = bentEdgeArea(a.pos[0], *m, b.pos[0]);
+            add[0] += s.x.re; add[1] += s.y.re; add[2] += s.z.re;
+            bent = true;
+        }
+        if (!bent) return;
+        immutable double area = f.area[0].re;
+        immutable double x = f.n.x.re * area + add[0], y = f.n.y.re * area + add[1], z = f.n.z.re * area + add[2];
+        immutable double len = sqrt(x * x + y * y + z * z);
+        f.area[0] = len;
+        f.n.set(to!number(x / len), to!number(y / len), to!number(z / len));
+        // The tangents follow the normal: t1 loses its part along it, t2 completes the set.
+        immutable double along = f.t1.x.re * x / len + f.t1.y.re * y / len + f.t1.z.re * z / len;
+        f.t1.set(f.t1.x - to!number(along * x / len), f.t1.y - to!number(along * y / len), f.t1.z - to!number(along * z / len));
+        f.t1.normalize();
+        cross(f.t2, f.n, f.t1);
+        f.t2.normalize();
+        f.fvid.normals[f.id] = f.n;
+        f.fvid.tangents1[f.id] = f.t1;
+        f.fvid.tangents2[f.id] = f.t2;
     }
 
     /**
@@ -1886,8 +1977,9 @@ public:
         base["blocks"] = bjs;
         base["grids"] = gms;
         writeJSON(buildPath(dir, "base-blocks.json"), base);
-        auto bfile = buildPath(lmrCfg.gridDirectory, "amr-boundary.json");
-        if (exists(bfile)) copy(bfile, buildPath(dir, "amr-boundary.json"));
+        foreach (name; boundaryFiles(lmrCfg.gridDirectory)) {
+            copy(buildPath(lmrCfg.gridDirectory, name), buildPath(dir, name));
+        }
     }
 
     void writeSnapshot(int tindx)

@@ -75,6 +75,10 @@ class Root {
     // that built it (written at prep-grid by amr.lua). snapLevel < 0: none.
     int snapLevel = -1;
     Vector3[][4] edge;
+    // The same in 3D: how far the surface that built each face (west, east, south, north, bottom, top)
+    // lies from the grid's interpolant, at 2^snapLevel points per base cell (gridinterp.d, snapCorrection3D).
+    // Empty for a face that the interpolant already follows.
+    Vector3[][6] faceOffset;
 }
 
 class Forest {

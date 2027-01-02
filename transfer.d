@@ -14,6 +14,8 @@
  *     and positive in rho, p, T and e;
  *   - coarser (coarsening): rho is volume-weighted, other variables are
  *     mass-weighted, and e is set so that total energy is conserved.
+ * In 3D the children of a cell of a curved grid do not have quite its volume. What is conserved
+ * is then mass, momentum and energy per volume, so that a uniform state stays uniform (§24).
  * Geometry variables (pos.*, vol) are recomputed from the new grid with the
  * same geom routines as FluidFVCell, because lmr reads 'vol' back on restart
  * (fvcellio.d) and does not recompute it.
@@ -346,6 +348,7 @@ double[][] transferToLeaf(const Forest F, OldSolution S, const Leaf L, Structure
                             ConsGroup grp;
                             grp.cells ~= ic;
                             cellConserved(ob.data, io, vi, grp.mass, grp.mom, grp.energy);
+                            grp.oldVolume = ob.data[vi.vol][io];
                             groupOfParent[key] = groups.length;
                             groups ~= grp;
                         }
@@ -364,6 +367,7 @@ double[][] transferToLeaf(const Forest F, OldSolution S, const Leaf L, Structure
     }
     setGeometry(F, g, out_, vi, axisymmetric, trueCentroids);
     foreach (ref grp; groups) {
+        if (F.dim == 3) scaleToNewVolume(out_, grp, vi);
         if (!conserveGroup(out_, grp, vi)) ++stats.unconserved;
     }
     return out_;
@@ -374,6 +378,20 @@ struct ConsGroup {
     size_t[] cells;
     double mass = 0.0, energy = 0.0;
     double[3] mom = [0.0, 0.0, 0.0];
+    double oldVolume = 0.0; // of the old cells
+}
+
+/// Scale the group's conserved quantities by its new cells' volume over the old ones' (left alone if they
+/// agree to round-off, as on any grid of parallelepipeds).
+void scaleToNewVolume(const double[][] data, ref ConsGroup grp, const VarIndex vi)
+{
+    double v = 0.0;
+    foreach (c; grp.cells) v += data[vi.vol][c];
+    if (!(grp.oldVolume > 0.0) || fabs(v / grp.oldVolume - 1.0) < 1.0e-12) return;
+    immutable double s = v / grp.oldVolume;
+    grp.mass *= s;
+    grp.energy *= s;
+    foreach (ref m; grp.mom) m *= s;
 }
 
 /// Mass, momentum and total energy (rho * vol * (e + |v|^2/2)) of cell c.
@@ -489,7 +507,7 @@ private void averageOldCells(const Forest F, OldSolution S, const Leaf L, const 
                 if (vi.e >= 0) Esum += m * (ob.data[vi.e][io] + ke);
                 double gm, ge; double[3] gp;
                 cellConserved(ob.data, io, vi, gm, gp, ge);
-                grp.mass += gm; grp.energy += ge;
+                grp.mass += gm; grp.energy += ge; grp.oldVolume += vol;
                 foreach (d; 0 .. 3) grp.mom[d] += gp[d];
                 foreach (v; 0 .. nvars) {
                     if (v == vi.rho) acc[v] += vol * rho;

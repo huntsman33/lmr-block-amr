@@ -292,16 +292,21 @@ end
 -- finer with the same surface and clustering, and writes that grid's four
 -- boundary edges to lmrsim/grid/amr-boundary.json. lmr-amr then puts the
 -- boundary vertices of refined blocks on those edges instead of on the cubic
--- interpolant of the base grid. 2D only; grids imported from files, built
--- from volumes, or split into grid arrays are not snapped.
-amr.snapLevel = tonumber(os.getenv("LMR_AMR_SNAP_LEVEL") or "4")
+-- interpolant of the base grid.
+--
+-- In 3D the same is done for grids built from a parametric volume: their six faces
+-- are made 2^snap_level times finer, as three grids of two layers each (west and
+-- east, south and north, bottom and top), in lmrsim/grid/amr-boundary-NNNN-{i,j,k}.
+--
+-- Grids imported from files or split into grid arrays are not snapped.
+amr.snapLevel = tonumber(os.getenv("LMR_AMR_SNAP_LEVEL") or "") -- nil: 4 in 2D, 3 in 3D
 amr._sources = setmetatable({}, {__mode = "k"})
 
 if type(StructuredGrid) == "table" and type(StructuredGrid.new) == "function" and not amr._sgWrapped then
    amr._structuredGridNew = StructuredGrid.new
    StructuredGrid.new = function(self, o)
       local g = amr._structuredGridNew(self, o)
-      if type(o) == "table" and o.psurface ~= nil and o.pvolume == nil then
+      if type(o) == "table" and (o.psurface ~= nil) ~= (o.pvolume ~= nil) then
          amr._sources[g] = o
       end
       return g
@@ -309,13 +314,51 @@ if type(StructuredGrid) == "table" and type(StructuredGrid.new) == "function" an
    amr._sgWrapped = true
 end
 
-function amr.writeBoundaries()
-   if config.dimensions ~= 2 or type(gridsList) ~= "table" then return end
-   local factor = math.tointeger(2 ^ amr.snapLevel)
+-- The faces of the 3D grids built from volumes. Each pair of opposite faces is a grid of its own, of two layers:
+-- the same volume and clustering, with one cell across.
+local function writeBoundaries3D()
+   local level = amr.snapLevel or 3
+   local factor = math.tointeger(2 ^ level)
+   local dir = lmrconfig.lmrCfg["config-directory"] .. "/grid"
+   local gz = (config.grid_format == "gziptext")
    local parts = {}
    for _, rg in ipairs(gridsList) do
       local src = amr._sources[rg.grid]
-      if src then
+      if src and src.pvolume then
+         local n = {rg.grid:get_niv(), rg.grid:get_njv(), rg.grid:get_nkv()}
+         for d, letter in ipairs{"i", "j", "k"} do
+            local args = {}
+            for k, v in pairs(src) do args[k] = v end
+            local m = {}
+            for e = 1, 3 do m[e] = (e == d) and 2 or (n[e] - 1) * factor + 1 end
+            args.niv, args.njv, args.nkv = m[1], m[2], m[3]
+            local fine = amr._structuredGridNew(StructuredGrid, args)
+            local name = string.format("%s/amr-boundary-%04d-%s", dir, rg.id, letter)
+            if gz then fine:write_to_gzip_file(name .. ".gz") else fine:write_to_raw_binary_file(name) end
+         end
+         parts[#parts+1] = string.format('{"id": %d, "niv": %d, "njv": %d, "nkv": %d}', rg.id, n[1], n[2], n[3])
+      end
+   end
+   if #parts == 0 then return end
+   local f = assert(io.open(dir .. "/amr-boundary.json", "w"))
+   f:write(string.format('{"dimensions": 3, "level": %d, "format": "%s", "grids": [\n', level, config.grid_format))
+   f:write(table.concat(parts, ",\n"))
+   f:write("\n]}\n")
+   f:close()
+   print(string.format("AMR boundary data (level %d) for %d grids written to %s", level, #parts, dir))
+end
+
+function amr.writeBoundaries()
+   if type(gridsList) ~= "table" then return end
+   os.execute(string.format("rm -f %s/grid/amr-boundary*", lmrconfig.lmrCfg["config-directory"]))
+   if config.dimensions == 3 then return writeBoundaries3D() end
+   if config.dimensions ~= 2 then return end
+   local level = amr.snapLevel or 4
+   local factor = math.tointeger(2 ^ level)
+   local parts = {}
+   for _, rg in ipairs(gridsList) do
+      local src = amr._sources[rg.grid]
+      if src and src.psurface then
          local niv, njv = rg.grid:get_niv(), rg.grid:get_njv()
          local args = {}
          for k, v in pairs(src) do args[k] = v end
@@ -345,11 +388,11 @@ function amr.writeBoundaries()
    if #parts == 0 then return end
    local fileName = lmrconfig.lmrCfg["config-directory"] .. "/grid/amr-boundary.json"
    local f = assert(io.open(fileName, "w"))
-   f:write(string.format('{"level": %d, "grids": [\n', amr.snapLevel))
+   f:write(string.format('{"level": %d, "grids": [\n', level))
    f:write(table.concat(parts, ",\n"))
    f:write("\n]}\n")
    f:close()
-   print(string.format("AMR boundary data (level %d) for %d grids written to %s", amr.snapLevel, #parts, fileName))
+   print(string.format("AMR boundary data (level %d) for %d grids written to %s", level, #parts, fileName))
 end
 
 if type(writeGridFiles) == "function" and not amr._wgWrapped then

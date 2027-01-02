@@ -15,8 +15,9 @@
  *     two roots that share a face produce the same face vertices (to round-off)
  *     whatever their relative orientation;
  *   - collinear (or coplanar) base vertices give collinear (coplanar) leaf
- *     vertices, so straight walls stay straight. Curved walls are interpolated,
- *     not snapped (see EILMER_PATCH_AMR.md §4.1, option (b), still to do).
+ *     vertices, so straight walls stay straight. Curved walls are snapped onto
+ *     the surface that built them by a correction on top of the interpolant
+ *     (snapCorrection in 2D, snapCorrection3D; EILMER_PATCH_AMR.md §4.1 (b), §24).
  */
 
 module lmr.amr.gridinterp;
@@ -99,6 +100,66 @@ Vector3 snapCorrection(const StructuredGrid g, const Vector3[][4] edge, int leve
         double comp(Vector3 v) { return (k == 0) ? v.x.re : (k == 1) ? v.y.re : v.z.re; }
         r[k] = (1 - s) * comp(dW) + s * comp(dE) + (1 - t) * comp(dS) + t * comp(dN)
             - ((1 - s) * (1 - t) * comp(c00) + s * (1 - t) * comp(c10) + (1 - s) * t * comp(c01) + s * t * comp(c11));
+    }
+    return Vector3(r[0], r[1], r[2]);
+}
+
+/**
+ * A root face's offset (Root.faceOffset) at fractional base indices (fa, fb) along the face's two
+ * directions, in increasing order; na is the number of base cells along the first. Exact at the sampled
+ * points, bilinear between them (levels above snapLevel).
+ */
+Vector3 offsetOnFace(const Vector3[] offset, size_t na, int level, double fa, double fb)
+{
+    immutable size_t n = (na << level) + 1, m = offset.length / n;
+    immutable double u = fa * (1 << level), v = fb * (1 << level);
+    immutable long i = max(0L, min(cast(long) floor(u), cast(long) n - 2));
+    immutable long j = max(0L, min(cast(long) floor(v), cast(long) m - 2));
+    immutable double a = u - i, b = v - j;
+    double[3] r = 0.0;
+    void add(long ii, long jj, double w)
+    {
+        if (w == 0.0) return;
+        const p = offset[cast(size_t) ii + n * cast(size_t) jj];
+        r[0] += w * p.x.re; r[1] += w * p.y.re; r[2] += w * p.z.re;
+    }
+    add(i, j, (1.0 - a) * (1.0 - b));
+    add(i + 1, j, a * (1.0 - b));
+    add(i, j + 1, (1.0 - a) * b);
+    add(i + 1, j + 1, a * b);
+    return Vector3(r[0], r[1], r[2]);
+}
+
+/**
+ * Curved-boundary correction at fractional base index f of a 3D root: the transfinite blend of its six faces'
+ * offsets (faces, less the edges they share; the corners are base vertices, whose offset is zero). Vertices on a
+ * face land on the surface that built it, and the change fades smoothly into the block. It depends on f alone,
+ * so every leaf and run block that holds a vertex puts it at the same place.
+ */
+Vector3 snapCorrection3D(const Vector3[][6] offset, const int[3] nc, int level, const double[3] f)
+{
+    double[3] r = 0.0;
+    void add(const Vector3 p, double w) { r[0] += w * p.x.re; r[1] += w * p.y.re; r[2] += w * p.z.re; }
+    /// The offset of face 2d+side at point q of it (q[d] is not used).
+    Vector3 onFace(int d, int side, const double[3] q)
+    {
+        immutable int a = (d == 0) ? 1 : 0, b = (d == 2) ? 1 : 2;
+        return offsetOnFace(offset[2 * d + side], nc[a], level, q[a], q[b]);
+    }
+    double[2][3] w;
+    foreach (d; 0 .. 3) { w[d][1] = f[d] / nc[d]; w[d][0] = 1.0 - w[d][1]; }
+    foreach (d; 0 .. 3) foreach (side; 0 .. 2) {
+        if (w[d][side] == 0.0 || offset[2 * d + side].length == 0) continue;
+        add(onFace(d, side, f), w[d][side]);
+    }
+    foreach (d; 0 .. 2) foreach (e; d + 1 .. 3) foreach (sd; 0 .. 2) foreach (se; 0 .. 2) {
+        immutable double we = w[d][sd] * w[e][se];
+        if (we == 0.0) continue;
+        double[3] q = f;
+        q[d] = sd * nc[d]; q[e] = se * nc[e];
+        // Both faces of the edge have the same offset there; one of them may be empty (then it is zero).
+        if (offset[2 * d + sd].length > 0) add(onFace(d, sd, q), -we);
+        else if (offset[2 * e + se].length > 0) add(onFace(e, se, q), -we);
     }
     return Vector3(r[0], r[1], r[2]);
 }

@@ -368,6 +368,16 @@ Layout chooseRunBlocks(const Forest F, int maxDepth, bool partialSame = false)
 
 // --- Grids and block descriptions ---
 
+/// The place of fractional base index f of a root: the base grid's interpolant, snapped to curved boundaries.
+Vector3 placeOnRoot(const Root root, int dim, const double[3] f, int order)
+{
+    auto p = evalIndexSpace(root.grid, f, order);
+    if (root.snapLevel < 0) return p;
+    auto d = (dim == 2) ? snapCorrection(root.grid, root.edge, root.snapLevel, f[0], f[1], order)
+                        : snapCorrection3D(root.faceOffset, root.nc, root.snapLevel, f);
+    return Vector3(p.x.re + d.x.re, p.y.re + d.y.re, p.z.re + d.z.re);
+}
+
 /// The grid of run block B: every node placed from the base grid, as makeLeafGrid does for a leaf.
 StructuredGrid makeBlockGrid(const Forest F, const RunBlock B, int order, string label)
 {
@@ -383,16 +393,76 @@ StructuredGrid makeBlockGrid(const Forest F, const RunBlock B, int order, string
                 f[0] = (B.lo[0] + cast(long) i * cs) * scale;
                 f[1] = (B.lo[1] + cast(long) j * cs) * scale;
                 if (F.dim == 3) f[2] = (B.lo[2] + cast(long) k * cs) * scale;
-                auto p = evalIndexSpace(root.grid, f, order);
-                if (root.snapLevel >= 0 && F.dim == 2) {
-                    auto d = snapCorrection(root.grid, root.edge, root.snapLevel, f[0], f[1], order);
-                    p = Vector3(p.x.re + d.x.re, p.y.re + d.y.re, p.z.re + d.z.re);
-                }
-                g.vertices[g.single_index(i, j, k)] = p;
+                g.vertices[g.single_index(i, j, k)] = placeOnRoot(root, F.dim, f, order);
             }
         }
     }
     return g;
+}
+
+// --- Hanging vertices (3D, EILMER_PATCH_AMR.md §24) ---
+
+/// An edge of a run block's cells with a finer leaf's vertex at its middle: it runs from vertex v (the block's
+/// vertex indices) to the next one in direction dir; mid is its middle, as a fractional base index of the root.
+struct HangingEdge {
+    int dir;
+    int[3] v;
+    double[3] mid;
+}
+
+/**
+ * The edges on the surface of run block B that a finer leaf touches, across a face or only along the edge, in
+ * this root or another. On a curved mesh the finer leaf's vertex lies off the straight edge, and every coarse
+ * cell around the edge must take it into account to stay closed (regrid.d, closeCoarseFaces).
+ *
+ * A finer leaf next to B covers whole patches of bs/2 cells of B's faces, so all the cell edges inside one patch,
+ * or along one side of it, are alike. Each such set is looked up once, at a lattice point inside it.
+ */
+HangingEdge[] hangingEdges(const Forest F, const RunBlock B)
+{
+    HangingEdge[] found;
+    if (F.dim != 3 || B.level >= F.maxLevel) return found;
+    immutable long cs = F.cellSize(B.level);
+    immutable double scale = 1.0 / F.fcuPerBaseCell();
+    bool[long[3]] known;
+    bool finerAt(const long[3] p)
+    {
+        long[3] key = p;
+        if (auto q = key in known) return *q;
+        bool any = F.containing(B.root, p).any!(l => F.leaves[l].level > B.level);
+        if (!any) foreach (cp; F.counterparts(B.root, p)) {
+            if (F.containing(cp.root, cp.p).any!(l => F.leaves[l].level > B.level)) { any = true; break; }
+        }
+        known[key] = any;
+        return any;
+    }
+    foreach (dir; 0 .. 3) {
+        int[3] n = B.nc;
+        n[dir] -= 1; // edges along dir: one fewer than vertices
+        foreach (k; 0 .. n[2] + 1) foreach (j; 0 .. n[1] + 1) foreach (i; 0 .. n[0] + 1) {
+            int[3] v = [i, j, k];
+            bool surface = false;
+            long[3] p;
+            double[3] mid;
+            foreach (d; 0 .. 3) {
+                immutable int h = F.bs[d] / 2;
+                if (d != dir && (v[d] == 0 || v[d] == B.nc[d])) surface = true;
+                // On a side of a patch: that place exactly; inside one (or along the edge): the patch's middle.
+                p[d] = B.lo[d] + ((d != dir && v[d] % h == 0) ? v[d] * cs : (v[d] / h) * h * cs + h * cs / 2);
+                mid[d] = (B.lo[d] + v[d] * cs + (d == dir ? cs / 2 : 0)) * scale;
+            }
+            if (surface && finerAt(p)) found ~= HangingEdge(dir, v, mid);
+        }
+    }
+    return found;
+}
+
+/// What bending side a-b of a face through mid adds to the face's vector area (a to b as the face's corners run).
+Vector3 bentEdgeArea(const Vector3 a, const Vector3 mid, const Vector3 b)
+{
+    immutable double ux = mid.x.re - a.x.re, uy = mid.y.re - a.y.re, uz = mid.z.re - a.z.re;
+    immutable double wx = b.x.re - a.x.re, wy = b.y.re - a.y.re, wz = b.z.re - a.z.re;
+    return Vector3(0.5 * (uy * wz - uz * wy), 0.5 * (uz * wx - ux * wz), 0.5 * (ux * wy - uy * wx));
 }
 
 /// The boundary condition of face f of run block b (as leafFaceBC was for one leaf).

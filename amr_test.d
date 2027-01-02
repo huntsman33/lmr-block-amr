@@ -12,6 +12,7 @@ import std.conv : to;
 import std.format;
 import std.math;
 import std.random;
+import std.range : iota;
 import std.stdio;
 
 import geom;
@@ -613,6 +614,160 @@ void testStartStates()
     }
 }
 
+/// The three blocks of an octant of a spherical shell, 1 <= r <= 2 (tests/curved-3d/grid.lua), with n^3 cells each
+/// and their faces' offsets at 2^snapLevel points per cell, as loadSnapData3D makes them (snapLevel < 0: unsnapped).
+Root[] shellRoots(int n, int snapLevel)
+{
+    Root[] roots;
+    foreach (id; 0 .. 3) {
+        Vector3 at(double r, double s, double t)
+        {
+            immutable double a = tan(s * PI / 4), b = tan(t * PI / 4), h = (1.0 + r) / sqrt(1.0 + a * a + b * b);
+            double[3] x; x[id] = h; x[(id + 1) % 3] = h * a; x[(id + 2) % 3] = h * b;
+            return Vector3(x[0], x[1], x[2]);
+        }
+        auto root = rootOf(id, 3, n, (s, t, u) => at(s, t, u));
+        if (snapLevel >= 0) {
+            immutable int m = n << snapLevel;
+            foreach (f; 0 .. 6) {
+                foreach (jb; 0 .. m + 1) foreach (ja; 0 .. m + 1) {
+                    double[3] q;
+                    immutable int d = f / 2, a = (d == 0) ? 1 : 0, b = (d == 2) ? 1 : 2;
+                    q[d] = f % 2; q[a] = cast(double) ja / m; q[b] = cast(double) jb / m;
+                    double[3] fi = q; fi[] *= n;
+                    auto p = evalIndexSpace(root.grid, fi, 3), x = at(q[0], q[1], q[2]);
+                    root.faceOffset[f] ~= Vector3(x.x.re - p.x.re, x.y.re - p.y.re, x.z.re - p.z.re);
+                }
+            }
+            root.snapLevel = snapLevel;
+        }
+        roots ~= root;
+    }
+    giveBCs(roots, 3, [["0", "north", "1", "top"], ["1", "top", "0", "north"], ["0", "top", "2", "north"],
+                       ["2", "north", "0", "top"], ["1", "north", "2", "top"], ["2", "top", "1", "north"]]);
+    return roots;
+}
+
+/// 3D curved blocks: snapped walls, and coarse cells closed around the vertices of finer leaves.
+void testCurved3D()
+{
+    writeln("3D curved blocks: snapping, hanging vertices and closed cells");
+    double radius(Vector3 p) { return sqrt(p.x.re ^^ 2 + p.y.re ^^ 2 + p.z.re ^^ 2); }
+    double[2] off = 0.0; // the walls' largest distance from the sphere, without and with snapping
+    foreach (w, level; [-1, 2]) foreach (r; shellRoots(4, level)) {
+        foreach (b; 0 .. 17) foreach (a; 0 .. 17) foreach (side; 0 .. 2) {
+            auto p = placeOnRoot(r, 3, [side * 4.0, a / 4.0, b / 4.0], 3);
+            off[w] = max(off[w], fabs(radius(p) - 1.0 - side));
+        }
+    }
+    check(off[1] < 1.0e-14 && off[0] > 1.0e-6,
+          format("wall vertices on the sphere to %.1e with snapping (%.1e without)", off[1], off[0]));
+    auto roots = shellRoots(4, 2);
+    auto inside = placeOnRoot(roots[0], 3, [2.0, 1.5, 2.25], 3);
+    check(fabs(radius(inside) - 1.5) < 1.0e-4, format("a vertex inside moves smoothly (r = %.6f)", radius(inside)));
+
+    auto rng = Random(11);
+    size_t nEdges, nWrong, nJoinFaces, nAlong;
+    double worstJoin = 0.0, worstCell = 0.0, worstStraight = 0.0;
+    foreach (trial; 0 .. 3) {
+        auto F = new Forest(3, 2, [2, 2, 2], roots);
+        F.setLeaves(F.levelZeroLeaves());
+        refineAtRandom(F, 2, true, rng);
+        // All vertices of the leaves, by level.
+        Vector3[][3] vertices;
+        foreach (L; F.leaves) foreach (v; makeLeafGrid(F, L, 3, "leaf").vertices) vertices[L.level] ~= v;
+        foreach (depth; [0, 1]) foreach (B; chooseRunBlocks(F, depth, true).blocks) {
+            if (B.level == 2) continue;
+            auto edges = hangingEdges(F, B);
+            Vector3[int[4]] middle;
+            foreach (e; edges) middle[[e.dir, e.v[0], e.v[1], e.v[2]]] = placeOnRoot(roots[B.root], 3, e.mid, 3);
+            auto g = makeBlockGrid(F, B, 3, "block");
+            Vector3 vtx(const int[3] v) { return Vector3(g.vertices[g.single_index(v[0], v[1], v[2])]); }
+            // Against a search of the finer leaves' vertices by place.
+            foreach (dir; 0 .. 3) foreach (k; 0 .. B.nc[2] + 1) foreach (j; 0 .. B.nc[1] + 1) foreach (i; 0 .. B.nc[0] + 1) {
+                int[3] v = [i, j, k];
+                if (v[dir] == B.nc[dir]) continue;
+                double[3] f;
+                foreach (d; 0 .. 3) f[d] = (B.lo[d] + (v[d] + (d == dir ? 0.5 : 0.0)) * F.cellSize(B.level)) / F.fcuPerBaseCell();
+                auto m = placeOnRoot(roots[B.root], 3, f, 3);
+                immutable bool hanging = vertices[B.level + 1].any!(p => distance_between(p, m).re < 1.0e-10);
+                ++nEdges;
+                if (hanging != ((cast(int[4]) [dir, i, j, k]) in middle ? true : false)) ++nWrong;
+            }
+            // The vector area of a face (its normal along +d), straight and bent, from its lowest vertex.
+            void areas(int d, const int[3] v, out double[3] straight, out double[3] bent)
+            {
+                immutable int a = (d + 1) % 3, b = (d + 2) % 3;
+                int[3][4] c = v;
+                c[1][a] += 1; c[2][a] += 1; c[2][b] += 1; c[3][b] += 1;
+                auto p = vtx(c[2]) - vtx(c[0]), q = vtx(c[3]) - vtx(c[1]);
+                auto s = cross(p, q);
+                straight = [0.5 * s.x.re, 0.5 * s.y.re, 0.5 * s.z.re];
+                bent = straight;
+                foreach (n; 0 .. 4) {
+                    immutable int along = (n % 2 == 0) ? a : b;
+                    auto lo = (n < 2) ? c[n] : c[(n + 1) % 4];
+                    auto h = (cast(int[4]) [along, lo[0], lo[1], lo[2]]) in middle;
+                    if (h is null) continue;
+                    auto t = bentEdgeArea(vtx(c[n]), *h, vtx(c[(n + 1) % 4]));
+                    bent[0] += t.x.re; bent[1] += t.y.re; bent[2] += t.z.re;
+                }
+            }
+            double norm(const double[3] x) { return sqrt(x[0] ^^ 2 + x[1] ^^ 2 + x[2] ^^ 2); }
+            foreach (k; 0 .. B.nc[2]) foreach (j; 0 .. B.nc[1]) foreach (i; 0 .. B.nc[0]) {
+                double[3] sum = 0.0;
+                bool touched = false, joined = false;
+                double scale = 0.0;
+                foreach (d; 0 .. 3) foreach (side; 0 .. 2) {
+                    int[3] v = [i, j, k];
+                    v[d] += side;
+                    double[3] s, t;
+                    areas(d, v, s, t);
+                    scale = max(scale, norm(s));
+                    if (s != t) touched = true;
+                    immutable double sign = side ? 1.0 : -1.0;
+                    // Under a finer leaf: the sum of the four fine faces that replace it (amr_reflux).
+                    if (v[d] == 0 || v[d] == B.nc[d]) {
+                        immutable int a = (d + 1) % 3, b = (d + 2) % 3;
+                        size_t li = B.leaves.find!(l => iota(3).all!(q => F.leafLo(F.leaves[l])[q] <= B.lo[q] + [i, j, k][q] * F.cellSize(B.level)
+                            && F.leafHi(F.leaves[l])[q] > B.lo[q] + [i, j, k][q] * F.cellSize(B.level)))[0];
+                        auto nb = F.faceNeighbours(li, 2 * d + side);
+                        if (nb.length > 0 && F.leaves[nb[0]].level > B.level) {
+                            double[3] fine = 0.0;
+                            foreach (y; 0 .. 2) foreach (x; 0 .. 2) {
+                                Vector3 at(double da, double db) {
+                                    double[3] f;
+                                    double[3] w = [v[0], v[1], v[2]];
+                                    w[a] += 0.5 * (x + da); w[b] += 0.5 * (y + db);
+                                    foreach (q; 0 .. 3) f[q] = (B.lo[q] + w[q] * F.cellSize(B.level)) / F.fcuPerBaseCell();
+                                    return placeOnRoot(roots[B.root], 3, f, 3);
+                                }
+                                auto c = cross(at(1, 1) - at(0, 0), at(0, 1) - at(1, 0));
+                                fine[0] += 0.5 * c.x.re; fine[1] += 0.5 * c.y.re; fine[2] += 0.5 * c.z.re;
+                            }
+                            double[3] e = fine[] - t[], e0 = fine[] - s[];
+                            worstJoin = max(worstJoin, norm(e) / norm(s));
+                            worstStraight = max(worstStraight, norm(e0) / norm(s));
+                            t = fine;
+                            ++nJoinFaces;
+                            joined = true;
+                        }
+                    }
+                    foreach (q; 0 .. 3) sum[q] += sign * t[q];
+                }
+                if (touched && !joined) ++nAlong;
+                worstCell = max(worstCell, norm(sum) / scale);
+            }
+        }
+    }
+    check(nWrong == 0 && nEdges > 10_000, format("hanging edges as found by place (%d edges, %d wrong)", nEdges, nWrong));
+    check(worstJoin < 1.0e-13 && nJoinFaces > 100,
+          format("bent coarse faces have the vector area of the fine ones (%d faces, off by %.1e; straight ones by %.1e)",
+                 nJoinFaces, worstJoin, worstStraight));
+    check(worstCell < 1.0e-13 && nAlong > 10,
+          format("every coarse cell is closed (to %.1e; %d touch a finer leaf along an edge only)", worstCell, nAlong));
+}
+
 int main()
 {
     testLagrange();
@@ -626,6 +781,7 @@ int main()
     testLohner();
     testRichardson();
     testStartStates();
+    testCurved3D();
     if (failures > 0) {
         writefln("%d test(s) failed", failures);
         return 1;
