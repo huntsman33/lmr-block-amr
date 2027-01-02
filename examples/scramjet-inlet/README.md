@@ -43,6 +43,10 @@ Errors against theory:
   The shocks cross most of this narrow inlet, so the 3-level mesh still ends with 37% of uniform 128's cells.
 - **All errors fall with the cell size** towards the exact solution, at first order for L1(p).
 
+![Pressure and refinement levels in the inlet](../../docs/img/scramjet-inlet.png)
+
+*Base 16 + 3 levels (v0.2.1), with the exact shocks dashed. Made by [inlet.py](../../docs/figures/inlet.py).*
+
 ## Steady solver
 
 `INLET_MODE=steady` uses Newton–Krylov. It converges on 16 cells (8e-9 in 430 steps), but stalls on finer meshes, with or

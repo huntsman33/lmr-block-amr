@@ -12,7 +12,9 @@ every 10 steps (`regrid_interval`), before the time step is chosen. The sensor
 is the pressure jump, refining above 0.1 and coarsening below 0.05, with one
 buffer ring.
 
-![Density at t = 4 on the adapted mesh (618 blocks, 39,552 cells)](amr-t4.png)
+![Density and refinement levels at t = 4](../../docs/img/forward-step-amr.png)
+
+*Base 40 + 2 levels at t = 4 (v0.2.1): 39,552 cells. Made by [forward_step.py](../../docs/figures/forward_step.py) from `./run-study.sh amr`.*
 
 ```
 ./run-study.sh all                 # uniform 40, 80, 160, then AMR (study/ by default; STUDY overrides)
@@ -73,8 +75,7 @@ region), so it is not a useful measure here.
 - **Post-processing:** each snapshot has its own blocks. From the case
   directory, `lmr snapshot2vtk -a` (lmr built `WITH_AMR=1`) or `lmr-amr vtk`
   writes a ParaView time series in which the mesh changes from frame to frame;
-  `lmr-amr vtk` adds each block's AMR `level`. The figure above is snapshot 40,
-  drawn with *Surface With Edges* and coloured by cell `rho`.
+  `lmr-amr vtk` adds each block's AMR `level`.
   `lmrsim/amr/regrid.log` records the block count at every regrid.
 - **`LMR_AMR_VERBOSE=1 lmr run`** prints one line per regrid: flags, buffer,
   balance, refined and coarsened blocks, and the time in each phase.

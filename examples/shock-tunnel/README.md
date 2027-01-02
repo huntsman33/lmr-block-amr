@@ -49,6 +49,18 @@ Times are in half-heights over a₁.
 - **The reservoir settles within about 1% of the one-dimensional theory** on every mesh, and does not move towards it as the mesh is
   refined: waves still cross the two-dimensional reservoir at t = 4–5 (p₅ varies by 1.4–4% between the snapshots averaged).
 
+![Pressure and refinement level along the tube against time](../../docs/img/shock-tunnel-xt.png)
+
+*Along the tube (y = 0.76) against time, base 16 + 3 levels, 251 snapshots (v0.2.1). Dashed: one-dimensional theory. The mesh follows the incident and
+the reflected shock. There is no contact surface to see, because the driver is tailored.*
+
+![End-wall pressure against time on every mesh](../../docs/img/shock-tunnel-p5.png)
+
+*Pressure at the end wall, above the nozzle entry. AMR lies on uniform 128 throughout. While the nozzle starts, the pressure is below the
+theory's, which assumes a nozzle already flowing, and the reflected shock falls behind its theoretical path above. From t = 4 to 5 the mean is 2.2–2.6%
+above the theory on every mesh (the table's p₅ is a mean along the tube instead). Both made by
+[shock_tunnel.py](../../docs/figures/shock_tunnel.py), from runs with `TUNNEL_DTHIST=0.01` (and `TUNNEL_DTPLOT=0.02` for the first).*
+
 ## Löhner's error estimator (2026-12-24)
 
 `TUNNEL_SENSOR=lohner ./run-study.sh amr 3 -lohner` (density and pressure, default thresholds 0.8 and 0.2)
