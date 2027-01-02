@@ -33,8 +33,8 @@ saving at equal accuracy can be smaller. It has been measured only for the doubl
 | Sedov blast (3D), 32 + 2 | uniform 128 | 1.5e+08 | 16.5× | 230 / 2351 s | 10.2× |
 | Sedov blast (3D), 32 + 1 | uniform 64 | 3.7e+07 | 4.8× | 54 / 182 s | 3.4× |
 | Shock tunnel, 16 + 3 | uniform 128 | 1.7e+08 | 8.1× | 143 / 849 s | 5.9× |
-| Double Mach, 48 + 3 | uniform 384 | 2.4e+08 | 6.5× | 207 / 932 s | 4.5× |
-| Double Mach, 48 + 2 | uniform 192 | 5.3e+07 | 3.8× | 48 / 122 s | 2.5× |
+| Double Mach, 48 + 3 | uniform 384 | 2.3e+08 | 6.7× | 151 / 712 s | 4.7× |
+| Double Mach, 48 + 2 | uniform 192 | 5.2e+07 | 3.8× | 34 / 96 s | 2.8× |
 | Detonation, 64 + 2 | uniform 256 | 1.5e+08 | 3.0× | 132 / 303 s | 2.3× |
 | EAST nozzle (2T), base + 2 | uniform 4 | 1.3e+08 | 2.9× | 276 / 701 s | 2.5× |
 | Scramjet inlet, 16 + 3 | uniform 128 | 9.2e+08 | 2.5× | 689 / 1332 s | 1.9× |
@@ -43,9 +43,11 @@ saving at equal accuracy can be smaller. It has been measured only for the doubl
 | Flat plate (viscous), 24 + 1 | uniform 48 | 2.3e+08 | 1.4× | 152 / 207 s | 1.4× |
 | Hakkinen SWBLI (viscous), 32 + 1 | uniform 64 | 2.9e+08 | 1.1× | 214 / 203 s | 0.95× (slower) |
 
-*Whole runs on 4 MPI ranks of an Azure D8as_v4 (4 cores), at tag v0.1.0. "32 + 2" is a base of 32 cells and 2 levels. Made by
-[fig3-runs.sh](docs/figures/fig3-runs.sh) and [savings.py](docs/figures/savings.py). Since v0.2.1 double Mach starts more accurately and takes slightly
-fewer cell-steps: 2.3e+08 with 3 levels (6.7× fewer) and 5.3e+07 with 2 (3.8×). Its wall times have not been measured again.*
+*Whole runs on 4 MPI ranks of an Azure D8as_v4 (4 cores). Double Mach is at tag v0.2.1, the others at v0.1.0. "32 + 2" is a base of 32 cells
+and 2 levels. Azure can change the processor each time the machine starts, so compare the savings, not the seconds, between rows: double Mach ran on an
+EPYC 7763 with a newer gdtk, and the processor of the other runs was not recorded. The two runs of each pair come from one session, except for the two viscous
+cases, whose uniform runs came after a restart. Made by
+[fig3-runs.sh](docs/figures/fig3-runs.sh) and [savings.py](docs/figures/savings.py).*
 
 **AMR pays when the features fill a small part of the domain.** An AMR cell-step costs about 1.3× a uniform one on these ranks
 (the median), so small savings in cells are lost again: Hakkinen's interaction runs 5% slower than uniform. Lehr's sphere gains more
@@ -129,8 +131,8 @@ corrected where they do, so that nothing is lost between them.
 - **Not tested:** turbulence models, MHD, and speed on more than 4 cores.
 - **Some cases are not converged with the mesh**, with or without AMR: the flat plate's heat flux, Lehr's sphere, and a steady cone on
   fine meshes. Hakkinen's bubble separates 4–5 mm earlier than measured on every mesh that resolves it. Each case's README says so.
-- **The timings above are from v0.1.0**, on an older gdtk. On the gdtk version used here, only short checks and the newer sensor studies
-  have been run.
+- **Most timings above are from v0.1.0**, on an older gdtk. On the gdtk version used here, only double Mach has been timed again; the other
+  cases have had short checks and the newer sensor studies.
 
 ## Where things are
 

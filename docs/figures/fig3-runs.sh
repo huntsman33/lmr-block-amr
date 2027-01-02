@@ -1,6 +1,6 @@
 #!/bin/bash
-# fig3-runs.sh: the runs behind docs/img/savings.png (figure 3). Builds lmr from tag $TAG (a gdtk tree at
-# e8d014b5 in /opt/src/gdtk, reset and patched with the tag's patches), then times each AMR run against the
+# fig3-runs.sh: the runs behind docs/img/savings.png (figure 3). Builds lmr from tag $TAG, on gdtk commit $GDTK
+# (full hash) patched with the tag's patches, then times each AMR run against the
 # uniform mesh of its finest cells, whole runs on $NP MPI ranks, one at a time, and validates them.
 # Results go in $W/results/whole.csv; then: python3 docs/figures/savings.py $W/results/whole.csv
 #   ./fig3-runs.sh [CASE...]   default: the inviscid and reacting cases; the README's figure also used
@@ -8,7 +8,9 @@
 #   LOCAL=1 uses the installed lmr and this checkout instead (PREP_ONLY=1: prepare only).
 set -uo pipefail
 [ -f /etc/profile.d/cfd.sh ] && { set +u; . /etc/profile.d/cfd.sh; set -u; }
-TAG=${TAG:-v0.1.0}; NP=${NP:-4}
+TAG=${TAG:-v0.2.1}; NP=${NP:-4}
+# v0.1.0 needs e8d014b59a9cf82c48ba00307cee039775c95960, v0.2.0 and v0.2.1 the default.
+GDTK=${GDTK:-65ea885bc0a24fb8bc962b739329caa87f5dd922}
 W=${W:-$HOME/fig3}; mkdir -p $W/runs $W/results; cd $W; export OMP_NUM_THREADS=1
 say() { echo "[$(date +%H:%M:%S)] $*" | tee -a $W/progress.log; }
 I=$W/inst; S=$W/src/lmr-block-amr; X=$S/examples
@@ -18,20 +20,15 @@ if [ -z "${LOCAL:-}" ] && [ ! -x $I/bin/lmr-mpi-run ]; then
     say "building $TAG"
     rm -rf src inst; mkdir -p src
     git clone -q --branch $TAG https://github.com/huntsman33/lmr-block-amr.git $S || { say "clone failed"; exit 1; }
-    cp -r /opt/src/gdtk src/gdtk
-    (cd src/gdtk && git checkout -q -- . && for p in $S/patches/*.diff; do git apply "$p" || exit 1; done) \
-        || { say "patches do not apply"; exit 1; }
-    (cd src/gdtk/src/lmr && make -j8 FLAVOUR=fast OPT=-O3 MCPU=x86-64-v3 WITH_AMR=1 AMR_DIR=$S \
-        lmr lmr-run lmr-mpi-run > $W/build.log 2>&1) || { say "build failed"; tail -5 build.log; exit 1; }
-    mkdir -p $I/bin $I/lib
-    for d in /opt/gdtkinst/*; do n=$(basename $d); case $n in bin|lib) ;; *) ln -s $d $I/$n;; esac; done
-    for f in /opt/gdtkinst/lib/*; do ln -s $f $I/lib/$(basename $f); done
-    rm $I/lib/amr.lua; cp $S/lua/amr.lua $I/lib/
-    for f in /opt/gdtkinst/bin/*; do ln -s $f $I/bin/$(basename $f); done
-    for p in lmr lmr-run lmr-mpi-run; do rm $I/bin/$p; cp src/gdtk/src/lmr/$p $I/bin/; done
+    (git init -q src/gdtk && cd src/gdtk && git fetch -q --depth 1 https://github.com/gdtk-uq/gdtk.git $GDTK \
+        && git checkout -q FETCH_HEAD && for p in $S/patches/*.diff; do git apply "$p" || exit 1; done) \
+        || { say "fetching gdtk or applying the patches failed"; exit 1; }
+    (cd src/gdtk/src/lmr && make -j${JOBS:-8} FLAVOUR=fast OPT=-O3 MCPU=x86-64-v3 WITH_AMR=1 AMR_DIR=$S INSTALL_DIR=$I install \
+        > $W/build.log 2>&1) || { say "build failed"; tail -5 build.log | cut -c1-300; exit 1; }
+    cp $S/lua/amr.lua $I/lib/
     say "built $(git -C $S describe --tags)"
 fi
-export PATH=$I/bin:$PATH DGD_LUA_PATH="$I/lib/?.lua" PYTHONPATH=$X
+export DGD=$I PATH=$I/bin:$PATH DGD_LUA_PATH="$I/lib/?.lua" DGD_LUA_CPATH="$I/lib/?.so" PYTHONPATH=$X
 
 files() { # the example's input files and gas preparation, as its run-study.sh does
     case $1 in
@@ -148,6 +145,7 @@ pair() {
     esac
 }
 CASES=${@:-forward-step double-mach shock-tunnel detonation-wave east-nozzle sedov scramjet-inlet lehr-sphere}
+say "$(grep -m1 "model name" /proc/cpuinfo | cut -d: -f2-)" # Azure gives one VM size different processors
 for c in $CASES; do pair $c; done
 # Logs and tables, and the double Mach 48 + 3 run for figure 1.
 tar -czf $W/results.tgz -C $W results
