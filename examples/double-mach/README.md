@@ -58,8 +58,8 @@ The comparison with other sensors is in EILMER_PATCH_AMR.md §21.
 Subscripts: 2 behind the reflected shock, 3 behind the stem, all over the state ahead of the incident shock.
 
 - **Each AMR run gives the answer of the uniform mesh of its finest cells:** the same triple-point angle, and plateaus within 0.1%.
-- **The saving grows with depth:** 2.1×, 3.8× and 6.7× fewer cell-steps with 1, 2 and 3 levels. On 4 ranks, 2.5× and 4.5× less
-  wall time with 2 and 3 (measured at v0.1.0).
+- **The saving grows with depth:** 2.1×, 3.8× and 6.7× fewer cell-steps with 1, 2 and 3 levels. On 4 ranks of a cloud
+  machine, 2.8× and 4.7× less wall time with 2 and 3.
 - **Below 192 cells per unit** the region between the reflected shock and the slipstream is only a few cells wide where it is sampled, so ρ₂ and p₂ mean little there.
 
 ## Error against cost

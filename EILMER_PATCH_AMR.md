@@ -224,6 +224,10 @@ Without the wall jet, which does not converge, the 3-level error falls from 0.31
 2.3× to 5.6×. Against uniform 384 itself, the difference falls from 0.45% to 0.26%, and the triple point moves from 9.79° to 9.85°,
 uniform 384's value.
 
+**Wall time** (v0.2.1, 4 ranks, Azure D8as_v4 on an EPYC 7763, one run each): 151 s against 712 s for uniform 384 (4.7× less) and 34 s against 96 s for
+uniform 192 (2.8×). At v0.1.0 it was 4.5× and 2.5×, on an older gdtk and a processor that was not recorded, so not all of the gain
+is the start's: its share is the 3% and 1% fewer cell-steps.
+
 **Sedov is unchanged**, as it should be: its blast is a cube of whole base cells, so the base mesh already holds it exactly. With 2 levels
 the runs are byte-identical; with 1 level they differ by at most 4e-14 of the range.
 
