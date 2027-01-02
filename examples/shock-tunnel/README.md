@@ -15,6 +15,8 @@ tube's half-height, and the sensor is `pressure_jump`.
 ./run-study.sh validate
 ```
 
+`TUNNEL_DTHIST=0.01` also records the pressure at the end wall, above the nozzle entry.
+
 ## Checks (`validate.py`)
 
 Times are in half-heights over a₁.

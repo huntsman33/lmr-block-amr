@@ -20,7 +20,10 @@ local t_ref = 1.0/driven.a
 
 config.max_time = tonumber(os.getenv("TUNNEL_TEND") or "5.0")*t_ref
 config.dt_plot = tonumber(os.getenv("TUNNEL_DTPLOT") or "0.5")*t_ref
-config.dt_history = 10.0*config.max_time
+-- TUNNEL_DTHIST=dt (same units) records the pressure at the end wall, above the nozzle entry, every dt.
+-- Off by default: the core collects garbage at every history time in runs without in-loop AMR.
+local dt_hist = tonumber(os.getenv("TUNNEL_DTHIST") or "0")
+config.dt_history = (dt_hist > 0) and dt_hist*t_ref or 10.0*config.max_time
 config.max_step = 10000000
 config.dt_init = 1.0e-9
 config.cfl_value = 0.5
@@ -30,6 +33,7 @@ config.interpolation_order = 2
 flowDict = {DRIVER=driver, DRIVEN=driven, DUMP=dump}
 bcDict = {OUTFLOW=OutFlowBC_Simple:new{}}
 makeFluidBlocks(bcDict, flowDict)
+if dt_hist > 0 then setHistoryPoint{x=4.999, y=0.75} end
 
 config.amr = {
    enabled = (os.getenv("TUNNEL_AMR") or "1") == "1",

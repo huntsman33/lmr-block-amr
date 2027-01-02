@@ -17,6 +17,7 @@ __pycache__/
 # Figure outputs: only the images the READMEs use (and their .csv) are committed.
 docs/img/*.pdf
 docs/img/*.mp4
+docs/img/*-300dpi.png
 docs/img/*.caption.txt
 
 # Editor settings.
