@@ -605,7 +605,7 @@ Eight transient cases with known solutions, each run with in-loop AMR and on uni
 
 | Case | Reference | AMR against the uniform mesh of its finest cells | Cell-steps | Wall time |
 |---|---|---|---|---|
-| Double Mach reflection, 3 levels | three-shock theory | within 0.45% | 6.6× fewer | 4.4× less |
+| Double Mach reflection, 3 levels | three-shock theory | within 0.45% (0.26% since §23) | 6.6× fewer | 4.4× less |
 | Reflected shock tunnel, 3 levels | one-dimensional theory | same errors | 8.1× fewer | 4.6× less |
 | Oblique detonation, 2 levels | exact solution | same error (0.48%) | 3.0× fewer | 2.2× less |
 | Scramjet inlet, 3 levels | oblique-shock theory | same errors | 2.5× fewer | 1.7× less |

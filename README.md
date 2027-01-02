@@ -7,7 +7,7 @@ close to the fine-mesh answer with fewer cells.
 ![Double Mach reflection with block AMR, animated](docs/img/double-mach-amr.gif)
 
 *A Mach 10 shock reflecting from a 30° wedge. Top: numerical schlieren. Bottom: the refinement levels. Base 48 cells per
-unit + 3 levels of 8 × 8-cell blocks: 106,944 cells at the end, where the uniform mesh of the same finest cells has 466,944.
+unit + 3 levels of 8 × 8-cell blocks: 106,560 cells at the end, where the uniform mesh of the same finest cells has 466,944.
 A [still with close-ups](examples/double-mach/README.md) is on the case's page; [double_mach_anim.py](docs/figures/double_mach_anim.py) makes the
 animation.*
 
@@ -43,8 +43,9 @@ saving at equal accuracy can be smaller. It has been measured only for the doubl
 | Flat plate (viscous), 24 + 1 | uniform 48 | 2.3e+08 | 1.4× | 152 / 207 s | 1.4× |
 | Hakkinen SWBLI (viscous), 32 + 1 | uniform 64 | 2.9e+08 | 1.1× | 214 / 203 s | 0.95× (slower) |
 
-*Whole runs on 4 MPI ranks of an Azure D8as_v4 (4 cores), at tag v0.1.0, before the more accurate start of double Mach. "32 + 2" is a base of 32 cells and 2 levels. Made by
-[fig3-runs.sh](docs/figures/fig3-runs.sh) and [savings.py](docs/figures/savings.py).*
+*Whole runs on 4 MPI ranks of an Azure D8as_v4 (4 cores), at tag v0.1.0. "32 + 2" is a base of 32 cells and 2 levels. Made by
+[fig3-runs.sh](docs/figures/fig3-runs.sh) and [savings.py](docs/figures/savings.py). Since v0.2.1 double Mach starts more accurately and takes slightly
+fewer cell-steps: 2.3e+08 with 3 levels (6.7× fewer) and 5.3e+07 with 2 (3.8×). Its wall times have not been measured again.*
 
 **AMR pays when the features fill a small part of the domain.** An AMR cell-step costs about 1.3× a uniform one on these ranks
 (the median), so small savings in cells are lost again: Hakkinen's interaction runs 5% slower than uniform. Lehr's sphere gains more
