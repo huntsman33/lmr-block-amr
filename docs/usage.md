@@ -23,6 +23,10 @@ require 'amr'
 config.amr = {enabled=true, max_level=2, block_size={8, 8}, f_refine=0.1, f_coarsen=0.05, buffer_blocks=1}
 ```
 
+**In smooth flow, keep `f_coarsen` well below half of `f_refine`** (a quarter, say): the jump between cells halves when they are
+refined, so a leaf just above `f_refine` would otherwise be coarsened at the next regrid and refined again at the one after. On the 3D sphere
+that made the stagnation pressure oscillate by 1–4%.
+
 ## Sensors
 
 **Which one?**
@@ -236,8 +240,18 @@ They work in in-loop runs as in any other `lmr` run (`setHistoryPoint`, `config.
 
 - **Forest:** 2:1 balance across faces, edges, corners and base-block joins, for any block-connection orientation.
 - **Sensor:** pressure jump (or another sensor, above), inside blocks and across block joins, with buffer rings.
-- **Child grids:** cubic index-space interpolation. In 2D, vertices on curved boundaries are snapped onto the geometry that built the grid.
-- **Solution transfer:** limited linear reconstruction on refinement; conservative averaging on coarsening.
+- **Child grids:** cubic index-space interpolation. Vertices on curved boundaries are then snapped onto the geometry that built the
+  grid, for 2D grids built from a surface (`psurface`) and 3D ones built from a volume (`pvolume`), if the grid script has `require 'amr'`.
+  The vertices inside follow smoothly. Imported grids and grid arrays are not snapped.
+- **Solution transfer** (`transfer`): limited linear reconstruction on refinement; conservative averaging on coarsening.
+  - `"linear"` (the default in 2D) has no slopes across the edges of a block;
+  - `"linear-across"` (the default in 3D) has them, from the ghost cells. It matters in smooth flow with small blocks: in a 4³-cell
+    leaf half of the cells along each direction lie on an edge. In-loop runs only; `lmr-amr adapt` uses `"linear"` instead;
+  - `"inject"` copies the coarse value.
+- **Curved 3D blocks, in the loop:** where a coarse face meets four fine ones, its area and centre are taken from the fine faces, so
+  every cell stays closed and a uniform stream stays uniform to round-off (`tests/curved-3d`). A regrid scales what it transfers to
+  the new cells' volumes: a uniform state stays uniform, and mass is conserved only as far as the volumes of parent and children
+  agree (to round-off on straight-sided meshes). `lmr-amr adapt` does not adjust the coarse faces.
 - **Joins:**
   - same level: full-face copies;
   - coarse-fine: conservative (`amr_prolong`, `amr_restrict`, `amr_reflux`; `coarsefine.d`), or with `--joins=mapped`, a one-cell copy (`exchange_using_mapped_cells` with the mapping found by search).

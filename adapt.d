@@ -15,6 +15,8 @@ import std.json;
 import std.math;
 import std.stdio;
 import std.string;
+static import std.file;
+static import std.path;
 
 import geom;
 import nm.number;
@@ -128,7 +130,7 @@ struct AmrParams {
     string[] protectPatches;
     long maxBlocks = 100_000;
     int gridOrder = 3;
-    string transfer = "linear";
+    string transfer = "linear"; // "inject", or "linear-across": with slopes across block edges (in the loop)
     // Transient runs: the first refined mesh takes its state from the initial function, evaluated by prep (startstate.d).
     bool exactStart = true;
     string joins = "conservative";
@@ -614,6 +616,130 @@ size_t loadSnapData(Root[] roots, JSONValue bj)
         ++nsnap;
     }
     return nsnap;
+}
+
+/**
+ * Load the curved-boundary data that amr.lua wrote in dir, if any, and attach it to the roots (after their
+ * blockJson is set). order is the grid interpolation order. Returns the number of roots that got some; notes
+ * says what was left out, and why.
+ */
+size_t loadBoundaryData(Root[] roots, int dim, string dir, int order, ref string[] notes)
+{
+    auto fname = std.path.buildPath(dir, "amr-boundary.json");
+    if (!std.file.exists(fname)) return 0;
+    auto bj = readJSON(fname);
+    immutable long fileDim = ("dimensions" in bj) ? bj["dimensions"].integer : 2;
+    if (fileDim != dim) return 0;
+    return (dim == 2) ? loadSnapData(roots, bj) : loadSnapData3D(roots, bj, dir, order, notes);
+}
+
+/// The names of the files of curved-boundary data in dir.
+string[] boundaryFiles(string dir)
+{
+    string[] names;
+    foreach (e; std.file.dirEntries(dir, "amr-boundary*", std.file.SpanMode.shallow)) names ~= std.path.baseName(e.name);
+    return names;
+}
+
+/**
+ * 3D curved-boundary data: for each grid, three grids of two layers, which hold its west and east, south and north,
+ * and bottom and top faces, made from the grid's own volume with 2^level points per base cell. Each root keeps
+ * their offsets from its interpolant (Root.faceOffset).
+ *
+ * A root is left unsnapped where the data cannot be right: its base vertices are not those of the volume (the grid
+ * was changed after it was built), or a joined root does not place the vertices of their common face the same way
+ * (it has no data, say), which would open a gap between them.
+ */
+size_t loadSnapData3D(Root[] roots, JSONValue bj, string dir, int order, ref string[] notes)
+{
+    immutable int level = to!int(bj["level"].integer);
+    immutable string fmt = bj["format"].str;
+    immutable string ext = (fmt == "gziptext") ? ".gz" : "";
+    foreach (gj; bj["grids"].array) {
+        immutable size_t id = to!size_t(gj["id"].integer);
+        if (id >= roots.length) continue;
+        auto r = roots[id];
+        immutable int[3] n = [to!int(r.grid.niv) - 1, to!int(r.grid.njv) - 1, to!int(r.grid.nkv) - 1];
+        if (gj["niv"].integer != n[0] + 1 || gj["njv"].integer != n[1] + 1 || gj["nkv"].integer != n[2] + 1) {
+            throw new Exception(format("amr-boundary.json grid %d does not match the base grid.", id));
+        }
+        // Offsets below this are round-off; the base grid must match the volume to a small part of a cell.
+        double size = 0.0;
+        foreach (v; r.grid.vertices) {
+            size = max(size, distance_between(v, r.grid.vertices[0]).re);
+        }
+        immutable double tiny = 1.0e-13 * size;
+        bool good = true;
+        Vector3[][6] offset;
+        foreach (d; 0 .. 3) {
+            auto fg = readStructuredGrid(std.path.buildPath(dir, format("amr-boundary-%04d-%s", id, "ijk"[d .. d + 1]) ~ ext), fmt);
+            immutable int a = (d == 0) ? 1 : 0, b = (d == 2) ? 1 : 2;
+            immutable size_t na = (cast(size_t) n[a] << level) + 1, nb = (cast(size_t) n[b] << level) + 1;
+            size_t[3] want; want[d] = 2; want[a] = na; want[b] = nb;
+            if (fg.niv != want[0] || fg.njv != want[1] || fg.nkv != want[2]) {
+                throw new Exception(format("amr-boundary-%04d: unexpected size.", id));
+            }
+            foreach (side; 0 .. 2) {
+                auto off = new Vector3[](na * nb);
+                bool flat = true;
+                foreach (jb; 0 .. nb) foreach (ja; 0 .. na) {
+                    size_t[3] at; at[d] = side; at[a] = ja; at[b] = jb;
+                    double[3] f; f[d] = side * n[d];
+                    f[a] = cast(double) ja / (1 << level); f[b] = cast(double) jb / (1 << level);
+                    const s = fg.vertices[fg.single_index(at[0], at[1], at[2])];
+                    const p = evalIndexSpace(r.grid, f, order);
+                    auto o = Vector3(s.x.re - p.x.re, s.y.re - p.y.re, s.z.re - p.z.re);
+                    immutable double len = sqrt(o.x.re ^^ 2 + o.y.re ^^ 2 + o.z.re ^^ 2);
+                    immutable bool baseVertex = ja % (1 << level) == 0 && jb % (1 << level) == 0;
+                    if (baseVertex && len > 1.0e-9 * size) good = false;
+                    if (baseVertex || len <= tiny) o = Vector3(0.0, 0.0, 0.0);
+                    else flat = false;
+                    off[ja + na * jb] = o;
+                }
+                if (!flat) offset[2 * d + side] = off;
+            }
+        }
+        if (!good) {
+            notes ~= format("base grid %d is not the one its volume gives: its curved boundaries are not snapped", id);
+            continue;
+        }
+        foreach (f; 0 .. 6) r.faceOffset[f] = offset[f];
+        r.snapLevel = level;
+    }
+    // Joined faces must be offset alike. Sums over a face do not depend on the roots' index directions.
+    double[5] signature(const Root r, size_t f)
+    {
+        double[5] s = 0.0;
+        foreach (o; r.faceOffset[f]) {
+            s[0] += o.x.re; s[1] += o.y.re; s[2] += o.z.re;
+            immutable double q = sqrt(o.x.re ^^ 2 + o.y.re ^^ 2 + o.z.re ^^ 2);
+            s[3] += q; s[4] = max(s[4], q);
+        }
+        return s;
+    }
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        foreach (r; roots) foreach (f; 0 .. 6) {
+            auto bc = r.blockJson["boundary_" ~ face_name[f]];
+            if (bc["type"].str != "exchange_over_full_face") continue;
+            auto a = bc["pre_recon_action"].array[0];
+            auto other = roots[to!size_t(a["other_block"].integer)];
+            auto s = signature(r, f), t = signature(other, face_index(a["other_face"].str));
+            bool same = true;
+            foreach (q; 0 .. 5) if (fabs(s[q] - t[q]) > 1.0e-6 * max(s[3], t[3])) same = false;
+            if (same) continue;
+            foreach (x; [r, other]) {
+                if (x.snapLevel < 0) continue;
+                notes ~= format("base block %d: curved boundaries not snapped, because blocks %d and %d do not place " ~
+                                "their common face alike", x.id, r.id, other.id);
+                x.snapLevel = -1;
+                foreach (q; 0 .. 6) x.faceOffset[q] = null;
+                changed = true;
+            }
+        }
+    }
+    return roots.count!(r => r.snapLevel >= 0);
 }
 
 /**

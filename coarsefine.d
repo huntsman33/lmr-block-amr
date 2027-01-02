@@ -18,8 +18,10 @@
  *                 replaced by the area-weighted sum of the fine face fluxes,
  *                 so whatever leaves a fine cell enters the coarse cell.
  *
- * The coarse face is matched to its fine faces by midpoint distance, on first
- * use (geometry is not yet computed when boundary conditions are built). Each
+ * The coarse face is matched to its fine faces on first use (geometry is not yet
+ * computed when boundary conditions are built), by the corners that the 2^(d-1) fine
+ * faces covering it share with it. (Their own midpoints would do on flat faces only: on
+ * a 3D curved one they can lie nearer to another coarse face, where cells are thin.) Each
  * effect reads only interior cells and faces of other blocks, never their
  * ghost cells, so the result does not depend on the order in which blocks
  * apply their boundary conditions. Under MPI a partner on another rank is
@@ -180,6 +182,45 @@ size_t nearestFace(FVInterface[] faces, const Vector3 p)
     return best;
 }
 
+/**
+ * How the faces of a fine block's boundary lie in the coarse faces they are parts of: for each face, in the
+ * order of bc.faces, the midpoint of its coarse face, and the corner it shares with that face. Worked out
+ * from the fine block alone: its faces come in groups of 2 per direction, from the block's edge.
+ */
+struct FineFaceParents {
+    Vector3[] midpoint;
+    Vector3[] corner;
+}
+
+FineFaceParents parentFaces(SFluidBlock fine, int boundary)
+{
+    FineFaceParents r;
+    immutable int dim = fine.myConfig.dimensions, dn = boundary / 2;
+    immutable size_t[3] n = [fine.nic, fine.njc, fine.nkc];
+    foreach (ff; fine.bc[boundary].faces) {
+        auto ijk = fine.to_ijk_indices_for_cell(cellBehind(fine, boundary, ff, 0).id);
+        size_t[3] lo = 0, own = 0; // vertex indices: the group's first corner, and the one this face has
+        lo[dn] = own[dn] = (outwardSign(boundary) == 1) ? n[dn] : 0;
+        int[2] dt; int nt = 0;
+        foreach (d; 0 .. dim) {
+            if (d == dn) continue;
+            dt[nt++] = d;
+            lo[d] = ijk[d] - ijk[d] % 2;
+            own[d] = lo[d] + 2 * (ijk[d] % 2);
+        }
+        Vector3 mid = Vector3(0.0, 0.0, 0.0);
+        foreach (q; 0 .. 1 << nt) {
+            size_t[3] v = lo;
+            foreach (t; 0 .. nt) v[dt[t]] += 2 * ((q >> t) & 1);
+            mid += fine.get_vtx(v[0], v[1], v[2]).pos[0];
+        }
+        mid *= 1.0 / (1 << nt);
+        r.midpoint ~= mid;
+        r.corner ~= Vector3(fine.get_vtx(own[0], own[1], own[2]).pos[0]);
+    }
+    return r;
+}
+
 /// A coarse boundary face and the fine boundary faces that cover it.
 struct JoinFace {
     FVInterface coarse;
@@ -200,8 +241,9 @@ JoinFace[] buildCoarseJoin(SFluidBlock coarse, int cface, int[] fineIds, int[] f
     foreach (i, f; cfaces) joins[i].coarse = f;
     foreach (k, fid; fineIds) {
         auto fb = localStructuredBlock(fid, who);
-        foreach (ff; fb.bc[fineFaces[k]].faces) {
-            auto i = nearestFace(cfaces, ff.pos);
+        auto parents = parentFaces(fb, fineFaces[k]);
+        foreach (fi, ff; fb.bc[fineFaces[k]].faces) {
+            auto i = nearestFace(cfaces, parents.midpoint[fi]);
             joins[i].fine ~= ff;
             joins[i].fineBlk ~= fb;
             joins[i].fineBoundary ~= fineFaces[k];
@@ -443,8 +485,9 @@ private:
         auto cfaces = coarse.bc[coarseFace].faces;
         size_t[size_t] stencilOfCoarseFace;
         immutable size_t[3] cn = [coarse.nic, coarse.njc, coarse.nkc];
-        foreach (ff; blk.bc[which_boundary].faces) {
-            immutable size_t ci = nearestFace(cfaces, ff.pos);
+        auto parents = parentFaces(fine, which_boundary);
+        foreach (fi, ff; blk.bc[which_boundary].faces) {
+            immutable size_t ci = nearestFace(cfaces, parents.midpoint[fi]);
             auto pf = cfaces[ci];
             size_t si;
             if (auto p = ci in stencilOfCoarseFace) {
@@ -476,6 +519,21 @@ private:
             // a quarter cell from the coarse centre towards the face, the other a quarter away.
             auto st = &stencils[si];
             auto g = ghostsOf(which_boundary, ff);
+            // Across the face, the ghosts lie towards the coarse face's corner that the fine face shares.
+            double[3] towards = 0.0;
+            {
+                auto ijk = coarse.to_ijk_indices_for_cell(st.c.id);
+                double best = double.infinity;
+                foreach (q; 0 .. 1 << dim) {
+                    size_t[3] v = ijk;
+                    foreach (d; 0 .. dim) v[d] += (q >> d) & 1;
+                    if (((q >> dn) & 1) != (sigma == 1 ? 1 : 0)) continue;
+                    immutable double dist = distance_between(coarse.get_vtx(v[0], v[1], v[2]).pos[0], parents.corner[fi]).re;
+                    if (dist >= best) continue;
+                    best = dist;
+                    foreach (d; 0 .. dim) towards[d] = ((q >> d) & 1) ? 0.25 : -0.25;
+                }
+            }
             foreach (layer; 0 .. 2) {
                 ProlongTarget tg;
                 tg.ghost = g[layer];
@@ -483,18 +541,7 @@ private:
                 tg.off[] = 0.0;
                 tg.off[dn] = (layer == 0 ? 0.25 : -0.25) * sigma;
                 foreach (d; 0 .. dim) {
-                    if (d == dn) continue;
-                    // Direction of increasing index d in the coarse block, near this cell.
-                    Vector3 e;
-                    if (st.nbr[d][1] !is null) {
-                        e = st.nbr[d][1].pos[0] - st.c.pos[0];
-                    } else if (st.nbr[d][0] !is null) {
-                        e = st.c.pos[0] - st.nbr[d][0].pos[0];
-                    } else {
-                        continue;
-                    }
-                    Vector3 r = ff.pos - pf.pos;
-                    tg.off[d] = (dot(r, e).re >= 0.0) ? 0.25 : -0.25;
+                    if (d != dn) tg.off[d] = towards[d];
                 }
                 targets ~= tg;
             }

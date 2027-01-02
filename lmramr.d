@@ -155,7 +155,7 @@ Simulation readSimulation(string simDir, bool warnTransient = true)
 }
 
 /// Roots from the base (amr/base if the simulation has a forest, else its own blocks).
-Root[] readRoots(Simulation S)
+Root[] readRoots(Simulation S, int gridOrder)
 {
     Root[] roots;
     if (S.hasForest) {
@@ -189,12 +189,11 @@ Root[] readRoots(Simulation S)
     }
     // Curved-boundary data: grid/amr-boundary.json from prep-grid (first adaptation),
     // or the copy kept in amr/base afterwards.
-    auto bfile = S.hasForest ? buildPath(S.dir, "amr", "base", "amr-boundary.json")
-                             : buildPath(S.dir, "grid", "amr-boundary.json");
-    if (exists(bfile) && S.dim == 2) {
-        immutable size_t nsnap = loadSnapData(roots, readJSON(bfile));
-        writefln("  curved-boundary data for %d of %d roots", nsnap, roots.length);
-    }
+    string[] notes;
+    immutable size_t nsnap = loadBoundaryData(roots, S.dim, S.hasForest ? buildPath(S.dir, "amr", "base")
+                                                                       : buildPath(S.dir, "grid"), gridOrder, notes);
+    if (nsnap > 0) writefln("  curved-boundary data for %d of %d roots", nsnap, roots.length);
+    foreach (s; notes) writeln("  WARNING: ", s);
     foreach (r; roots) {
         r.nc = [to!int(r.blockJson["nic"].integer), to!int(r.blockJson["njc"].integer),
                 (S.dim == 3) ? to!int(r.blockJson["nkc"].integer) : 1];
@@ -241,6 +240,7 @@ AmrParams resolveParams(Simulation S, string[string] cli)
     if (P.maxLevel < 0 || P.maxLevel > 20) throw new Exception("max_level must be in 0..20");
     if (!(P.fCoarsen < P.fRefine)) throw new Exception("f_coarsen must be below f_refine");
     if (P.gridOrder != 1 && P.gridOrder != 3) throw new Exception("grid_order must be 1 or 3");
+    if (P.transfer == "linear-across") P.transfer = "linear"; // snapshots hold no ghost cells
     if (P.transfer != "linear" && P.transfer != "inject") throw new Exception("transfer must be linear or inject");
     if (P.joins != "conservative" && P.joins != "mapped") throw new Exception("joins must be conservative or mapped");
     if (P.sensor != "pressure_jump" && P.sensor != "density_jump")
@@ -290,7 +290,7 @@ int adaptCommand(string[] args)
     }
 
     // 1. The forest as it stands, and the old solution on it.
-    auto roots = readRoots(S);
+    auto roots = readRoots(S, P.gridOrder);
     auto F = new Forest(dim, P.maxLevel, bs, roots);
     OldBlock[] oldBlocks;
     int cycle = 0;
@@ -614,8 +614,9 @@ void writeSimulation(Simulation S, string outDir, const Forest NF, Root[] roots,
         base["blocks"] = bjs;
         base["grids"] = gms;
         writeJSON(buildPath(outDir, "amr", "base", "base-blocks.json"), base);
-        auto bfile = buildPath(S.dir, "grid", "amr-boundary.json");
-        if (exists(bfile)) copy(bfile, buildPath(outDir, "amr", "base", "amr-boundary.json"));
+        foreach (name; boundaryFiles(buildPath(S.dir, "grid"))) {
+            copy(buildPath(S.dir, "grid", name), buildPath(outDir, "amr", "base", name));
+        }
     }
     if (exists(buildPath(S.dir, "amr", "amr.json"))) {
         copy(buildPath(S.dir, "amr", "amr.json"), buildPath(outDir, "amr", "amr.json"));
@@ -654,7 +655,7 @@ int infoCommand(string[] args)
     }
     AmrParams P;
     P.updateFromJSON(S.forestJson["params"]);
-    auto roots = readRoots(S);
+    auto roots = readRoots(S, P.gridOrder);
     int[3] bs = 1;
     foreach (d; 0 .. S.dim) bs[d] = P.blockSize[d];
     auto F = new Forest(S.dim, P.maxLevel, bs, roots);
@@ -727,7 +728,7 @@ int snapshotCommand(string[] args)
     immutable int dim = S.dim;
     int[3] bs = 1;
     foreach (d; 0 .. dim) bs[d] = P.blockSize[d];
-    auto roots = readRoots(S);
+    auto roots = readRoots(S, P.gridOrder);
     auto F = new Forest(dim, P.maxLevel, bs, roots);
     Leaf[] leaves;
     foreach (lv; fj["leaves"].array) {

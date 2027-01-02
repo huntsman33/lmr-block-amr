@@ -10,7 +10,8 @@
 -- (0.1), SEDOV_FCOARSEN (0.05), SEDOV_REGRID (10), SEDOV_BS (4: cells per leaf side;
 -- 8 refines a shell about twice as thick for the same accuracy),
 -- SEDOV_CFL (0.5), SEDOV_TEND (0.5), SEDOV_DTPLOT (0.05), SEDOV_FLUX (ausmdv),
--- SEDOV_SUBCYCLE (0; 1: each level steps with its own time step).
+-- SEDOV_SUBCYCLE (0; 1: each level steps with its own time step), SEDOV_TRANSFER (how a
+-- regrid fills new leaves: linear-across, the default in 3D, or linear or inject).
 require 'amr'
 
 config.solver_mode = "transient"
@@ -59,6 +60,7 @@ config.amr = {
    -- default twice the leaf size in transient runs; the leaf size turns merging off).
    run_block_size = os.getenv("SEDOV_RUNBS") and {tonumber(os.getenv("SEDOV_RUNBS")), tonumber(os.getenv("SEDOV_RUNBS")), tonumber(os.getenv("SEDOV_RUNBS"))} or {},
    sensor = "pressure_jump",
+   transfer = os.getenv("SEDOV_TRANSFER") or "",
    f_refine = tonumber(os.getenv("SEDOV_FREFINE") or "0.1"),
    f_coarsen = tonumber(os.getenv("SEDOV_FCOARSEN") or "0.05"),
    buffer_blocks = 1,

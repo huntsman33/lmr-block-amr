@@ -128,7 +128,10 @@ corrected where they do, so that nothing is lost between them.
 - **Structured grids only.** Unstructured base blocks are refused.
 - **In-loop runs refuse** solid domains, moving grids and user-defined source terms. Under MPI, transient runs need an explicit
   update scheme.
-- **Curved walls are followed in 2D only.** The one 3D case is a blast wave in a box.
+- **Curved walls are followed** for grids built from surfaces (2D) or volumes (3D) in the grid script. Refined blocks of imported
+  grids and grid arrays keep the base mesh's shape.
+- **Offline adaptation (`lmr-amr adapt`) of curved 3D meshes** does not keep a uniform flow exactly uniform where levels meet; in-loop
+  adaptation does.
 - **Not tested:** turbulence models, MHD, and speed on more than 4 cores.
 - **Some cases are not converged with the mesh**, with or without AMR: the flat plate's heat flux, Lehr's sphere, and a steady cone on
   fine meshes. Hakkinen's bubble separates 4–5 mm earlier than measured on every mesh that resolves it. Each case's README says so.
