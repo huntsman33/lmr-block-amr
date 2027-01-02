@@ -5,7 +5,8 @@
 TAG names the build the runs came from (default v0.1.0).
 
 WHOLE_CSV is the table the timing batch writes (example, case, ranks, steps, cell_steps, cells_at_end,
-wall_s, stop), one line per whole run, all on the same machine and number of ranks. Each pair below is an
+wall_s, stop, processor), one line per whole run, all on the same number of ranks. Both runs of a pair must
+come from the same processor: Azure gives one VM size different ones. Each pair below is an
 AMR run and the uniform mesh of its finest cells; every pair was validated (the examples' validate.py)
 from the same runs. Writes savings.csv first, then savings.png (README width) and savings.pdf.
 """
@@ -52,10 +53,14 @@ def table(whole):
         U, A = runs[(ex, u)], runs[(ex, a)]
         if U["stop"] != "maximum-time" or A["stop"] != "maximum-time":
             continue
+        cpus = {R.get("processor") or "not recorded" for R in (U, A)}
+        if len(cpus) > 1:
+            sys.exit("%s: the two runs are from different processors (%s)" % (label, ", ".join(sorted(cpus))))
         cu, ca, wu, wa = (float(U["cell_steps"]), float(A["cell_steps"]), float(U["wall_s"]), float(A["wall_s"]))
         rows.append(dict(case=label, example=ex, uniform=u, amr=a, ranks=A["ranks"],
                          cellsteps_uniform=cu, cellsteps_amr=ca, wall_uniform=wu, wall_amr=wa,
-                         fewer_cellsteps=cu / ca, less_wall=wu / wa, cost_per_cellstep=(wa / ca) / (wu / cu)))
+                         fewer_cellsteps=cu / ca, less_wall=wu / wa, cost_per_cellstep=(wa / ca) / (wu / cu),
+                         processor=cpus.pop()))
     return rows
 
 

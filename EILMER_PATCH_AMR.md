@@ -620,7 +620,7 @@ Eight transient cases with known solutions, each run with in-loop AMR and on uni
 
 **What the cases showed about the AMR:**
 - **It reproduces the uniform mesh of its finest cells,** in inviscid, viscous, reacting and two-temperature flow. The EAST nozzle is the exception: its throat is refined by one level only.
-- **The saving depends on how much of the domain needs refining.** It is large for thin moving features, and small when boundary layers, shocks and flames fill the domain, or when the base mesh is already clustered where it matters. With one level AMR was slower than the uniform mesh on the flat plate and the boundary-layer interaction.
+- **The saving depends on how much of the domain needs refining.** It is large for thin moving features, and small when boundary layers, shocks and flames fill the domain, or when the base mesh is already clustered where it matters. With one level AMR was slower than the uniform mesh on the flat plate and the boundary-layer interaction (before run blocks; timed again in §20).
 - **One fault found and fixed** (`regrid.d`): wall blocks reused across a regrid kept the flag `is_interior_to_domain` on their ghost cells, and lost their wall shear. Only viscous gradients read it, so the earlier, inviscid results are not affected.
 - **Jump sensors do not see smooth expansions.** The EAST throat needed a threshold of 3% instead of 10%.
 - **Viscous flow under MPI** is bit-identical on 4 ranks and 1 (flat plate).
@@ -885,7 +885,19 @@ The patches now apply to gdtk `master` at 65ea885b, 54 commits after e8d014b5. T
 - **Tests:** the unit tests and the run tests (`tests/`: snapping, history and loads, base blocks of one leaf, run blocks) pass.
 - **Speed:** wall times are the same within the laptop's noise.
 
-**Not yet redone:** the full validation studies of the examples, and timings on the VM. EAST still caps `dt_max`: its results were made with the cap, and gdtk since f2d979c no longer needs it.
+**Viscous cases timed again on the VM** (2027-01-02, v0.2.1, 4 ranks, EPYC 7452, each AMR run and its balanced uniform mesh back to back, two rounds within 0.4%):
+
+| One level | Uniform | AMR | Less wall time | v0.1.0, processor not recorded |
+|---|---|---|---|---|
+| Flat plate, 24 + 1 | 401.8 s | 279.6 s | 1.44× | 207.0 / 152.2 s, 1.36× |
+| Hakkinen, 32 + 1 | 403.9 s | 369.1 s | 1.09× | 203.1 / 214.0 s, 0.95× |
+
+- At v0.1.0 the uniform runs came after a restart of the VM, so that pair was less certain.
+- Steps, cells and validation results are those of v0.1.0. An AMR cell-step costs 1.00× and 1.04× a uniform one.
+- The runs take twice as long as at v0.1.0, and gdtk is not the cause: on the same machine the v0.1.0 build takes the same time per step (12.2 ms). The speed agrees with the benchmark of 2026-12-17 on the same processor model, so the v0.1.0 runs probably had a faster one (an EPYC 7763 came up for double Mach the same day). Why viscous runs would gain 2× from it and inviscid ones 1.3× was not investigated.
+- Hakkinen's interaction is therefore about even, and the sign may depend on the processor. The timing script now records the processor of every run, and `savings.py` refuses a pair from two.
+
+**Not yet redone:** the full validation studies of the examples, and VM timings of the other cases (double Mach is in §23). EAST still caps `dt_max`: its results were made with the cap, and gdtk since f2d979c no longer needs it.
 
 ## 21. Löhner's error estimator and Richardson convergence checks (2026-12-24)
 
