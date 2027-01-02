@@ -64,7 +64,8 @@ amr.defaults = {
    steady_drop = 0.0,      -- steady: also regrid once the relative residual has fallen this much since the last regrid
    joins = "conservative",
    grid_order = 3,
-   transfer = "linear",
+   transfer = "",          -- refined cells: "linear" (limited slopes, none across block edges), "linear-across" (across
+                           -- them too, in the loop) or "inject"; default: linear-across in 3D, linear in 2D
    exact_start = true,     -- transient runs: evaluate initial functions on the cells of the first refined mesh
    buffer_blocks = 1,
    protect_patches = {},
@@ -181,6 +182,10 @@ function amr.check(s)
       end
    end
    local dims = config.dimensions
+   if s.transfer == "" then s.transfer = (dims == 3) and "linear-across" or "linear" end
+   if s.transfer ~= "linear" and s.transfer ~= "linear-across" and s.transfer ~= "inject" then
+      error(string.format('config.amr.transfer = "%s": need "linear", "linear-across" or "inject".', tostring(s.transfer)))
+   end
    local bs = s.block_size
    for d = 1, dims do
       local n = bs[d] or bs[#bs]

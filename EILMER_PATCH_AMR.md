@@ -16,6 +16,7 @@ settings and timings of their dates. For using the package, start with the [READ
 | After F: history and loads, many ranks, speed, run blocks, gdtk update | §15–§20 |
 | Sensors: Löhner, Richardson | §21–§22 |
 | The initial state on the refined mesh | §23 |
+| Curved blocks in 3D | §24 |
 
 Two sets of files it refers to are not in this repository: `study/` (the raw output of the runs; `examples/` and `tests/` have the scripts
 for most of them) and the OpenFOAM AMR study (`cases/`, `templates/`, `PLAN.md`).
@@ -105,7 +106,7 @@ The coarse-fine joins use the existing `GhostCellMappedCellCopy`: each ghost cel
   - (b) at prep, store the wall faces' vertices at the finest level (surface only, which is cheap) and snap child boundary vertices to them;
   - (c) keep the block's Lua `ParametricVolume`/`CoonsPatch` definition and re-evaluate it at runtime (exact, but it ties AMR to prep internals).
 
-  Start with (b).
+  Start with (b). Built in 2D in Stage A and in 3D in §24.
 - **Child metrics** are computed by the existing geometry code, because a child is an ordinary structured block.
 
 ### 4.2 Forest rules
@@ -245,6 +246,72 @@ the runs are byte-identical; with 1 level they differ by at most 4e-14 of the ra
 
 - **Steady runs and `lmr-amr adapt`** keep the transfer: their start does not stay in the answer.
 - **Initial states with a feature inside a cell** that neither its vertices nor its centre sees are missed, as they are by the base mesh.
+
+## 24. Curved blocks in 3D (2027-01-02)
+
+Until now the only 3D case was Sedov's blast in a box. On curved 3D blocks the regrid ran, but it was wrong in four ways, each
+measured on an octant of a spherical shell or on the sphere below:
+
+| Fault | Measured | Fix |
+|---|---|---|
+| Refined vertices on a curved wall were interpolated, not on the wall | off by 5.8e-4 of the radius on the test shell | prep stores the faces of grids built from volumes at the finest level; child vertices are snapped to them, and the vertices inside follow smoothly (`gridinterp.d`) |
+| **Cells at coarse-fine joins were not closed.** The fine faces' hanging vertices lie off the coarse face's straight edges, so the fine faces that replace a coarse one do not have its vector area | a uniform Mach 2 stream changed by 4.5e-3 in p; face areas off by 5.0e-3 | each such coarse edge is bent through the fine vertex, in every face of every coarse cell around it (`closeCoarseFaces`, `regrid.d`) |
+| Regrids changed uniform states, as parent and children differ in volume | not measured apart from the joins | the transfer is scaled to the new volumes (`scaleToNewVolume`, `transfer.d`) |
+| Transfer had no slopes across a block's edges; in a 4³ leaf half of the cells along each direction lie on one | the stagnation pressure on the sphere rang by −1.6 to +3.7% | `transfer = "linear-across"`, with slopes from the ghost cells: the default in 3D. With `f_coarsen` at a quarter of `f_refine` the ringing is gone |
+
+In 2D a cell's edge vectors telescope whatever the hanging vertex does, so the second fault cannot arise there. No change to gdtk was needed.
+
+**How faces are closed.** A face with bent edges takes the vector area of the polygon through the bent points, which is exactly the
+sum over the fine faces above it. Both cells at a face see the same area, so the scheme stays conservative, and the forest alone
+says which edges are bent, so blocks and ranks that only touch the finer leaf along an edge agree without a message.
+
+**What is given up.** On curved meshes a regrid in 3D conserves mass, momentum and energy per unit volume: the totals move by as much as the
+volumes of parent and children differ. Keeping both the totals and a uniform state is impossible when the volumes differ. Where they agree
+(straight-sided meshes, such as Sedov's) totals are conserved to round-off as before.
+
+### Validation: Mach 6 argon over a sphere
+
+[examples/sphere-3d](examples/sphere-3d/README.md): an octant of three blocks that meet with rotated index directions, without the pole
+singularity of a polar mesh. No exact solution of the whole field exists for a blunt body in supersonic flow. What is exact is checked:
+the stagnation pressure (Rayleigh), the entropy along the whole wall, the total enthalpy everywhere, and the symmetry about the axis.
+The pressure along the wall and the standoff are compared with the converged axisymmetric solution.
+
+| Mesh | Cells | Cell-steps | p₀ | Wall entropy, mean (worst) | Total enthalpy | Around the axis | p(θ) | Standoff |
+|---|---|---|---|---|---|---|---|---|
+| Uniform 8 | 3,072 | 5.1e6 | −0.05% | 1.98% (+8.6%) | 0.200% | 0.33% | 0.70% | 0.2158 |
+| Uniform 16 | 24,576 | 7.8e7 | −0.03% | 1.41% (+5.8%) | 0.109% | 0.25% | 0.51% | 0.2171 |
+| Uniform 32 | 196,608 | 1.22e9 | −0.03% | 0.87% (+3.5%) | 0.059% | 0.22% | 0.34% | 0.2171 |
+| AMR 8 + 1 level | 19,200 | 5.8e7 | −0.03% | 1.41% (+5.8%) | 0.110% | 0.25% | 0.51% | 0.2171 |
+| AMR 8 + 2 levels | 134,336 | 7.8e8 | −0.12% | 0.84% (+3.4%) | 0.056% | 0.23% | 0.37% | 0.2170 |
+| AMR 8 + 2 levels, refine at 20% | 111,936 | 6.5e8 | −0.11% | 0.76% (+3.1%) | 0.056% | 0.28% | 0.39% | 0.2169 |
+| **AMR 8 + 2 levels, refine at 30%** | **83,264** | **4.9e8** | −0.28% | 0.73% (+2.9%) | 0.058% | 0.25% | 0.36% | 0.2170 |
+
+One level matches uniform 16 in every column. Two levels match uniform 32 in all but p₀, whose error depends on where the coarse-fine joins lie:
+−0.03% with cells of one size around the nose, −0.12% with a join between levels 1 and 2 about 20° from it, −0.28% with one between levels 0 and 1. It is
+steady. The saving is 1.35× to 2.5× in cell-steps: the domain is fitted to the shock layer, and most of it needs refining at a 10% threshold.
+
+### Checks
+
+- `tests/curved-3d`: a uniform stream through a mesh that refines and coarsens around a moving ball (35 changes of the cell count, levels 0–2)
+  stays uniform to 3e-14; 2 and 3 ranks are byte-identical to shared memory; refined wall vertices are on the spheres to 4e-16, from the
+  in-loop regrid and from `lmr-amr adapt`. The build before fails the first check (5e-3).
+- Unit tests: snapped vertices; the hanging edges against a brute-force search (34,692 edges); bent faces against the fine faces over them
+  (4e-16); every coarse cell closed.
+- The sphere with one level on 3 and 4 ranks is byte-identical to shared memory (29 regrids).
+- Sedov, 1 and 2 levels: `linear-across` and `linear` agree to 1e-10 of the range, as its leaves are refined ahead of the shock, in gas
+  at rest; the results are those of [its README](examples/sedov/README.md).
+- Unchanged, byte for byte, against the build before: the forward step, double Mach, the steady sphere and wedge with two cycles in the
+  loop, and Sedov with `transfer = "linear"`.
+- Restart in 3D: the uniform stream's run, resumed halfway from a 2-rank run on 3 ranks, ends on the same cells to 3e-15 (`tests/curved-3d`).
+- Steady runs in the loop: the sphere on base 8 with one cycle converges to 1e-8 in 81 steps, adapts, and converges again in 24.
+- The older run tests (snap-arc, exact-start, leaf-sized-base, lohner, history-loads, run-blocks, richardson) pass.
+
+### Open
+
+- **`lmr-amr adapt`** snaps walls in 3D but leaves the coarse faces at joins straight, so an adapted fixed mesh does not hold a uniform
+  stream exactly. Adapt in the loop where that matters.
+- **Imported grids and grid arrays** are not snapped, in 2D or 3D.
+- **Viscous flow on curved 3D blocks** has not been run.
 
 ## Sources
 

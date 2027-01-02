@@ -130,7 +130,7 @@ struct AmrParams {
     string[] protectPatches;
     long maxBlocks = 100_000;
     int gridOrder = 3;
-    string transfer = "linear";
+    string transfer = "linear"; // "inject", or "linear-across": with slopes across block edges (in the loop)
     // Transient runs: the first refined mesh takes its state from the initial function, evaluated by prep (startstate.d).
     bool exactStart = true;
     string joins = "conservative";

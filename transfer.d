@@ -9,9 +9,10 @@
  *
  * Transfer, for each new cell:
  *   - same or finer than the old cell (refinement): minmod-limited linear
- *     reconstruction in index space within the old block (zero slope at the
- *     block's edges), falling back to injection if the result is not finite
- *     and positive in rho, p, T and e;
+ *     reconstruction in index space within the old block, falling back to
+ *     injection if the result is not finite and positive in rho, p, T and e.
+ *     Across the block's edges the slopes use its ghost cells where the old
+ *     solution has them (OldBlock.ghosts); without, they are zero there;
  *   - coarser (coarsening): rho is volume-weighted, other variables are
  *     mass-weighted, and e is set so that total energy is conserved.
  * In 3D the children of a cell of a curved grid do not have quite its volume. What is conserved
@@ -52,8 +53,30 @@ class OldBlock {
     double[] sensor; // per cell
     bool[6] interfaceFace; // faces (geom order) that join another block, as opposed to physical boundaries
 
+    bool ghosts;     // data also holds the nearest ghost cells of every face, after the cells (regrid.d)
+
     size_t ncells() const { return cast(size_t) nc[0] * nc[1] * nc[2]; }
     size_t cellIndex(const int[3] c) const { return c[0] + nc[0] * (c[1] + cast(size_t) nc[1] * c[2]); }
+
+    /// Cells of face f's layer.
+    size_t layerCells(int f) const { return ncells() / nc[f / 2]; }
+
+    /// The ghost cells in data: one layer behind each of the 2 dim faces.
+    size_t nghosts(int dim) const
+    {
+        size_t n = 0;
+        foreach (f; 0 .. 2 * dim) n += layerCells(f);
+        return n;
+    }
+
+    /// Index in data of the ghost cell behind face f next to cell c.
+    size_t ghostIndex(int f, const int[3] c) const
+    {
+        size_t n = ncells();
+        foreach (g; 0 .. f) n += layerCells(g);
+        immutable int a = (f / 2 == 0) ? 1 : 0, b = (f / 2 == 2) ? 1 : 2;
+        return n + c[a] + cast(size_t) nc[a] * c[b];
+    }
 }
 
 /// Names of the variables that the transfer treats specially.
@@ -321,10 +344,13 @@ double[][] transferToLeaf(const Forest F, OldSolution S, const Leaf L, Structure
                                 / (2.0 * csOld);
                             int[3] cm = ci, cp = ci;
                             cm[d] -= 1; cp[d] += 1;
-                            if (cm[d] < 0 || cp[d] >= ob.nc[d]) continue;
+                            immutable bool offLow = cm[d] < 0, offHigh = cp[d] >= ob.nc[d];
+                            if ((offLow || offHigh) && (!ob.ghosts || transferLeafEdgeCells[d] > 0)) continue;
                             if (transferLeafEdgeCells[d] > 0 && (cm[d] / transferLeafEdgeCells[d] != ci[d] / transferLeafEdgeCells[d]
                                                                  || cp[d] / transferLeafEdgeCells[d] != ci[d] / transferLeafEdgeCells[d])) continue;
-                            immutable size_t im = ob.cellIndex(cm), ip = ob.cellIndex(cp);
+                            immutable size_t im = offLow ? ob.ghostIndex(2 * d, ci) : ob.cellIndex(cm),
+                                ip = offHigh ? ob.ghostIndex(2 * d + 1, ci) : ob.cellIndex(cp);
+                            if (isNaN(ob.data[vi.rho][im]) || isNaN(ob.data[vi.rho][ip])) continue; // no ghost cell there
                             foreach (v; 0 .. nvars) {
                                 if (vi.isGeometry[v]) continue;
                                 immutable double u0 = ob.data[v][io];

@@ -240,6 +240,7 @@ AmrParams resolveParams(Simulation S, string[string] cli)
     if (P.maxLevel < 0 || P.maxLevel > 20) throw new Exception("max_level must be in 0..20");
     if (!(P.fCoarsen < P.fRefine)) throw new Exception("f_coarsen must be below f_refine");
     if (P.gridOrder != 1 && P.gridOrder != 3) throw new Exception("grid_order must be 1 or 3");
+    if (P.transfer == "linear-across") P.transfer = "linear"; // snapshots hold no ghost cells
     if (P.transfer != "linear" && P.transfer != "inject") throw new Exception("transfer must be linear or inject");
     if (P.joins != "conservative" && P.joins != "mapped") throw new Exception("joins must be conservative or mapped");
     if (P.sensor != "pressure_jump" && P.sensor != "density_jump")

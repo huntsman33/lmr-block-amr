@@ -3,7 +3,7 @@
 -- The mesh refines around the ball and follows it, so blocks are refined and coarsened all along its path. The exact
 -- solution has uniform pressure and velocity: whatever else appears in them is an error of the mesh, its joins or the
 -- regrids. The ball itself is too faint to hide any (its own numerical errors are of order 1e-12).
--- SHELL_LEVELS (2), SHELL_REGRID (5), SHELL_STEPS (100), SHELL_RUNBS (cells per run block; default twice the leaf).
+-- SHELL_LEVELS (2), SHELL_REGRID (10), SHELL_STEPS (700), SHELL_RUNBS (cells per run block; default twice the leaf).
 require 'amr'
 config.solver_mode = "transient"
 config.dimensions = 3
@@ -24,9 +24,9 @@ config.interpolation_order = 2
 config.thermo_interpolator = "rhop" -- so that a density change leaves pressure alone
 config.cfl_value = 0.4
 config.max_time = 1.0
-config.max_step = tonumber(os.getenv("SHELL_STEPS") or "100")
+config.max_step = tonumber(os.getenv("SHELL_STEPS") or "700")
 config.dt_init = 1.0e-8
-config.dt_plot = 1.0
+config.dt_plot = 4.0e-5
 config.dt_history = 10.0
 local rb = tonumber(os.getenv("SHELL_RUNBS") or "8")
 config.amr = {
@@ -35,5 +35,5 @@ config.amr = {
    block_size = {4, 4, 4},
    run_block_size = {rb, rb, rb},
    sensor = "density_jump", f_refine = 1.0e-7, f_coarsen = 0.5e-7, buffer_blocks = 0,
-   regrid_interval = tonumber(os.getenv("SHELL_REGRID") or "5"),
+   regrid_interval = tonumber(os.getenv("SHELL_REGRID") or "10"),
 }

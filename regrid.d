@@ -628,7 +628,8 @@ public:
         exchange_ghost_cell_boundary_data(SimState.time, 0, 0);
         foreach (blk; parallel(localFluidBlocks, 1)) blk.applyPreReconAction(SimState.time, 0, 0);
         mark("ghosts");
-        foreach (b; boxes) { b.sensor = null; b.data = null; }
+        immutable bool withGhosts = (P.transfer == "linear-across");
+        foreach (b; boxes) { b.sensor = null; b.data = null; b.ghosts = withGhosts; }
         foreach (blk; localFluidBlocks) boxes[blk.id].sensor.length = blk.cells.length;
         foreach (blk; parallel(localFluidBlocks, 1)) liveSensor(blk, boxes[blk.id].sensor);
         if (richardson !is null) {
@@ -759,6 +760,7 @@ public:
         foreach (k, ob; parallel(extractIds, 1)) {
             auto blk = globalBlocks[ob];
             exData[k] = extractData(cast(FluidBlock) blk);
+            if (withGhosts) addGhosts(cast(SFluidBlock) blk, boxes[ob], exData[k]);
             exU0[k] = extractU0(cast(FluidBlock) blk);
         }
         foreach (k, ob; extractIds) { boxes[ob].data = exData[k]; u0Of[ob] = exU0[k]; }
@@ -773,7 +775,10 @@ public:
             }
             foreach (r, set; recvSet) {
                 size_t len = 0;
-                foreach (ob; set.keys) len += (vars.length + u0Width()) * boxes[ob].ncells();
+                foreach (ob; set.keys) {
+                    len += (vars.length + u0Width()) * boxes[ob].ncells();
+                    if (withGhosts) len += vars.length * boxes[ob].nghosts(dim);
+                }
                 rbuf[r] = new double[](len);
             }
             amrSendRecv(sbuf, rbuf, 3);
@@ -782,8 +787,9 @@ public:
                 size_t i = 0;
                 foreach (ob; ids) {
                     immutable size_t nc = boxes[ob].ncells();
+                    immutable size_t nd = nc + (withGhosts ? boxes[ob].nghosts(dim) : 0);
                     auto data = new double[][](vars.length);
-                    foreach (v; 0 .. vars.length) { data[v] = rbuf[r][i .. i + nc].dup; i += nc; }
+                    foreach (v; 0 .. vars.length) { data[v] = rbuf[r][i .. i + nd].dup; i += nd; }
                     auto u0 = new double[][](u0Width());
                     foreach (q; 0 .. u0Width()) { u0[q] = rbuf[r][i .. i + nc].dup; i += nc; }
                     boxes[ob].data = data;
@@ -920,7 +926,7 @@ public:
                     ld = start.leaf(NF, L, lg, vi, GlobalConfig.axisymmetric, GlobalConfig.true_centroids);
                 }
                 if (ld is null) {
-                    ld = transferToLeaf(NF, sol, L, lg, vars, vi, P.transfer == "linear",
+                    ld = transferToLeaf(NF, sol, L, lg, vars, vi, P.transfer != "inject",
                                         GlobalConfig.axisymmetric, GlobalConfig.true_centroids, ts);
                 }
                 foreach (k; 0 .. bs[2]) foreach (j; 0 .. bs[1]) foreach (i; 0 .. bs[0]) {
@@ -1346,6 +1352,28 @@ public:
             foreach (c, cell; blk.cells) data[v][c] = cio[cast(FVCell) cell, name];
         }
         return data;
+    }
+
+    /**
+     * Append the nearest ghost cell behind every boundary face to a block's data (OldBlock.ghostIndex): the
+     * regrid has just filled them, so that the transfer can take slopes across the block's edges. Without them
+     * every cell at an edge (half the cells of a 4-cell leaf, in each direction) is refined by injection, and the
+     * steps that leaves in smooth subsonic flow ring for longer than the time between regrids.
+     */
+    void addGhosts(SFluidBlock sb, const OldBlock box, double[][] data)
+    {
+        immutable size_t nc = sb.cells.length;
+        foreach (ref row; data) { row.length = nc + box.nghosts(dim); row[nc .. $] = double.nan; }
+        foreach (f; 0 .. 2 * dim) {
+            if (!sb.bc[f].ghost_cell_data_available) continue;
+            foreach (face; sb.bc[f].faces) {
+                auto lst = (outwardSign(f) == 1) ? face.right_cells : face.left_cells;
+                if (lst.length == 0 || lst[0] is null) continue;
+                auto ijk = sb.to_ijk_indices_for_cell(cellBehind(sb, f, face, 0).id);
+                immutable size_t at = box.ghostIndex(f, [to!int(ijk[0]), to!int(ijk[1]), to!int(ijk[2])]);
+                foreach (v, name; vars) data[v][at] = cio[cast(FVCell) lst[0], name];
+            }
+        }
     }
 
     /// Retired blocks, by size, reused for new blocks of that size.
