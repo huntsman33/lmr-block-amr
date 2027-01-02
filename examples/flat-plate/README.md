@@ -33,8 +33,8 @@ At x = 0.28 m; similarity solution: τ_w = 6.751 Pa, q_w = 123.9 W/m² into the 
 
 - **AMR matches the uniform mesh of its finest cells** in shear, heat flux and profiles. Its smaller shear error is not a real
   gain: τ_w√x varies by a few tenths of a percent along the plate in every run.
-- **Cost:** with 2 levels, 2.3× fewer cell-steps. With 1 level, 1.4× fewer cell-steps and 1.4× less wall time on 4 ranks (v0.1.0; before
-  run blocks it was slower than uniform 48): it still needs 71% of the cells, because the base mesh is already clustered at the wall.
+- **Cost:** with 2 levels, 2.3× fewer cell-steps. With 1 level, 1.4× fewer cell-steps and 1.4× less wall time on 4 ranks (v0.2.1, Azure,
+  EPYC 7452; before run blocks it was slower than uniform 48): it still needs 71% of the cells, because the base mesh is already clustered at the wall.
 - **The heat flux is not converged on any of these meshes.** It is a small difference (3%) of two large terms, conduction
   and viscous work, and its error halves with the cell size; extrapolating the two finest meshes gives 118 W/m².
 - **MPI:** a shorter run (0.3 plate lengths, 2 levels) is bit-identical on 4 ranks and 1.

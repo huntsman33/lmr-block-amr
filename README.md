@@ -40,17 +40,18 @@ saving at equal accuracy can be smaller. It has been measured only for the doubl
 | Scramjet inlet, 16 + 3 | uniform 128 | 9.2e+08 | 2.5× | 689 / 1332 s | 1.9× |
 | Lehr's sphere (H2–O2), 32 + 2 | uniform 128 | 3.3e+08 | 1.7× | 2011 / 4103 s | 2.0× |
 | Forward step, 40 + 2 | uniform 160 | 1.9e+08 | 1.8× | 148 / 206 s | 1.4× |
-| Flat plate (viscous), 24 + 1 | uniform 48 | 2.3e+08 | 1.4× | 152 / 207 s | 1.4× |
-| Hakkinen SWBLI (viscous), 32 + 1 | uniform 64 | 2.9e+08 | 1.1× | 214 / 203 s | 0.95× (slower) |
+| Flat plate (viscous), 24 + 1 | uniform 48 | 2.3e+08 | 1.4× | 280 / 402 s | 1.4× |
+| Hakkinen SWBLI (viscous), 32 + 1 | uniform 64 | 2.9e+08 | 1.1× | 369 / 404 s | 1.1× (about even) |
 
-*Whole runs on 4 MPI ranks of an Azure D8as_v4 (4 cores). Double Mach is at tag v0.2.1, the others at v0.1.0. "32 + 2" is a base of 32 cells
-and 2 levels. Azure can change the processor each time the machine starts, so compare the savings, not the seconds, between rows: double Mach ran on an
-EPYC 7763 with a newer gdtk, and the processor of the other runs was not recorded. The two runs of each pair come from one session, except for the two viscous
-cases, whose uniform runs came after a restart. Made by
+*Whole runs on 4 MPI ranks of an Azure D8as_v4 (4 cores). Double Mach and the two viscous cases are at tag v0.2.1, the others at v0.1.0, on
+an older gdtk. "32 + 2" is a base of 32 cells and 2 levels. The two runs of each pair come from one session, but Azure can change the processor each time the
+machine starts, so compare the savings, not the seconds, between rows: double Mach ran on an EPYC 7763, the viscous cases on an EPYC 7452 (means of two rounds
+within 0.4%), and the processor of the others was not recorded. Made by
 [fig3-runs.sh](docs/figures/fig3-runs.sh) and [savings.py](docs/figures/savings.py).*
 
 **AMR pays when the features fill a small part of the domain.** An AMR cell-step costs about 1.3× a uniform one on these ranks
-(the median), so small savings in cells are lost again: Hakkinen's interaction runs 5% slower than uniform. Lehr's sphere gains more
+(the median), so small savings in cells can be lost again: Hakkinen's interaction is about even, 9% faster than uniform here but 5% slower
+in December's runs, which were about twice as fast, probably on another processor. Lehr's sphere gains more
 time than cell-steps because its uniform run is unusually slow per cell-step; why was not investigated.
 
 ## Quick start
@@ -131,8 +132,8 @@ corrected where they do, so that nothing is lost between them.
 - **Not tested:** turbulence models, MHD, and speed on more than 4 cores.
 - **Some cases are not converged with the mesh**, with or without AMR: the flat plate's heat flux, Lehr's sphere, and a steady cone on
   fine meshes. Hakkinen's bubble separates 4–5 mm earlier than measured on every mesh that resolves it. Each case's README says so.
-- **Most timings above are from v0.1.0**, on an older gdtk. On the gdtk version used here, only double Mach has been timed again; the other
-  cases have had short checks and the newer sensor studies.
+- **Most timings above are from v0.1.0**, on an older gdtk. On the gdtk version used here, only double Mach, the flat plate and
+  Hakkinen's interaction have been timed again; the other cases have had short checks and the newer sensor studies.
 
 ## Where things are
 

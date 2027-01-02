@@ -3,8 +3,7 @@
 # (full hash) patched with the tag's patches, then times each AMR run against the
 # uniform mesh of its finest cells, whole runs on $NP MPI ranks, one at a time, and validates them.
 # Results go in $W/results/whole.csv; then: python3 docs/figures/savings.py $W/results/whole.csv
-#   ./fig3-runs.sh [CASE...]   default: the inviscid and reacting cases; the README's figure also used
-#                              flat-plate-L1, hakkinen-swbli-L1 and viscous-u16
+#   ./fig3-runs.sh [CASE...]   default: the inviscid and reacting cases; the README's figure also uses viscous-L1
 #   LOCAL=1 uses the installed lmr and this checkout instead (PREP_ONLY=1: prepare only).
 set -uo pipefail
 [ -f /etc/profile.d/cfd.sh ] && { set +u; . /etc/profile.d/cfd.sh; set -u; }
@@ -12,6 +11,7 @@ TAG=${TAG:-v0.2.1}; NP=${NP:-4}
 # v0.1.0 needs e8d014b59a9cf82c48ba00307cee039775c95960, v0.2.0 and v0.2.1 the default.
 GDTK=${GDTK:-65ea885bc0a24fb8bc962b739329caa87f5dd922}
 W=${W:-$HOME/fig3}; mkdir -p $W/runs $W/results; cd $W; export OMP_NUM_THREADS=1
+CPU=$(grep -m1 "model name" /proc/cpuinfo | sed 's/.*: *//; s/,/ /g') # Azure gives one VM size different processors
 say() { echo "[$(date +%H:%M:%S)] $*" | tee -a $W/progress.log; }
 I=$W/inst; S=$W/src/lmr-block-amr; X=$S/examples
 # LOCAL=1 (testing): the installed lmr and this checkout's examples, no build.
@@ -60,7 +60,7 @@ PY
     local t0 t1; t0=$(date +%s.%N)
     mpirun --map-by core --bind-to core -np $NP lmr-mpi-run > run.log 2>&1 || true
     t1=$(date +%s.%N)
-    python3 - $c $n $NP "$(echo "$t1 - $t0" | bc)" <<'PY' | tee -a $W/results/whole.csv
+    python3 - $c $n $NP "$(echo "$t1 - $t0" | bc)" "$CPU" <<'PY' | tee -a $W/results/whole.csv
 import re, sys, lmrsnap
 c, n, np_, wall = sys.argv[1], sys.argv[2], sys.argv[3], float(sys.argv[4])
 t = open("run.log").read()
@@ -71,7 +71,7 @@ try:
     k = lmrsnap.cost(".")
 except Exception as e:
     k = dict(steps=0, cellsteps=0, cells=0); print("cost:", e, file=sys.stderr)
-print("%s,%s,%s,%d,%.4g,%d,%.1f,%s" % (c, n, np_, k["steps"], k["cellsteps"], k["cells"], wall, stop))
+print("%s,%s,%s,%d,%.4g,%d,%.1f,%s,%s" % (c, n, np_, k["steps"], k["cellsteps"], k["cells"], wall, stop, sys.argv[5]))
 PY
     cd $W
 }
@@ -79,7 +79,7 @@ validate() { # validate EXAMPLE [extra args]: the example's validate.py over its
     local c=$1; shift
     (cd $X/$c && python3 validate.py "$@" $W/runs/$c/*/) > $W/results/validate-$c.txt 2>&1 || say "validate $c failed"
 }
-[ -f $W/results/whole.csv ] || echo "example,case,ranks,steps,cell_steps,cells_at_end,wall_s,stop" > $W/results/whole.csv
+[ -f $W/results/whole.csv ] || echo "example,case,ranks,steps,cell_steps,cells_at_end,wall_s,stop,processor" > $W/results/whole.csv
 
 pair() {
     case $1 in
@@ -138,6 +138,13 @@ pair() {
         one flat-plate uniform-48-s16 PLATE_NY=48 PLATE_NX=192 PLATE_SPLIT=1 PLATE_AMR=0 PLATE_LEVELS=0 'GRID_SED=s|// 32|// 16|g'
         one hakkinen-swbli uniform-64-s16 SWBLI_NY=64 SWBLI_SPLIT=1 SWBLI_AMR=0 SWBLI_LEVELS=0 'GRID_SED=s|// 32|// 16|g'
         validate flat-plate; validate hakkinen-swbli ;;
+    viscous-L1)
+        # The figure's two viscous pairs: 1-level AMR against the balanced uniform mesh, back to back.
+        one flat-plate uniform-48-s16 PLATE_NY=48 PLATE_NX=192 PLATE_SPLIT=1 PLATE_AMR=0 PLATE_LEVELS=0 'GRID_SED=s|// 32|// 16|g'
+        one flat-plate amr-L1 PLATE_NY=24 PLATE_NX=96 PLATE_SPLIT=1 PLATE_AMR=1 PLATE_LEVELS=1
+        one hakkinen-swbli uniform-64-s16 SWBLI_NY=64 SWBLI_SPLIT=1 SWBLI_AMR=0 SWBLI_LEVELS=0 'GRID_SED=s|// 32|// 16|g'
+        one hakkinen-swbli amr-L1 SWBLI_NY=32 SWBLI_SPLIT=1 SWBLI_AMR=1 SWBLI_LEVELS=1 'GRID_SED=s|nj // 32|nj // 16|'
+        validate flat-plate; validate hakkinen-swbli ;;
     hakkinen-swbli)
         one hakkinen-swbli uniform-128 SWBLI_NY=128 SWBLI_SPLIT=1 SWBLI_AMR=0 SWBLI_LEVELS=0
         one hakkinen-swbli amr-L2 SWBLI_NY=32 SWBLI_SPLIT=1 SWBLI_AMR=1 SWBLI_LEVELS=2
@@ -145,7 +152,7 @@ pair() {
     esac
 }
 CASES=${@:-forward-step double-mach shock-tunnel detonation-wave east-nozzle sedov scramjet-inlet lehr-sphere}
-say "$(grep -m1 "model name" /proc/cpuinfo | cut -d: -f2-)" # Azure gives one VM size different processors
+say "$CPU"
 for c in $CASES; do pair $c; done
 # Logs and tables, and the double Mach 48 + 3 run for figure 1.
 tar -czf $W/results.tgz -C $W results
